@@ -1,0 +1,27 @@
+{
+  "date": "2026-12-09",
+  "k": 5,
+  "questions": 80,
+  "skipped_not_in_corpus": 19,
+  "device": "cuda",
+  "modes": {
+    "Vector only": {
+      "hit_at_1": 0.3875,
+      "hit_at_5": 0.475,
+      "mrr_at_5": 0.42437500000000006,
+      "avg_ms": 10.02488499999985
+    },
+    "BM25 only": {
+      "hit_at_1": 0.475,
+      "hit_at_5": 0.6625,
+      "mrr_at_5": 0.5450000000000002,
+      "avg_ms": 1.4068650000001348
+    },
+    "Hybrid + rerank (current app)": {
+      "hit_at_1": 0.7625,
+      "hit_at_5": 0.825,
+      "mrr_at_5": 0.784375,
+      "avg_ms": 131.81939750000006
+    }
+  }
+}

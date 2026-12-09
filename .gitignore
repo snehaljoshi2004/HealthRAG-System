@@ -10,9 +10,9 @@ chroma_db/
 bm25_index.pkl
 models/*.pkl
 
-# Evaluation runs: keep only the latest summary (cited in README)
+# Evaluation runs: keep only the benchmark summary (cited in README)
 eval_results/*
-!eval_results/latest_summary.json
+!eval_results/benchmark_summary.json
 
 # Editor and OS files
 .vscode/

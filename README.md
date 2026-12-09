@@ -23,7 +23,7 @@ A retrieval system for medical documents. Ask a medical question and it finds an
 - **Ingestion pipeline** (`src/ingestion/ingestion.py`): loads Markdown, TXT and PDF files, splits them into 800-token chunks with 100-token overlap, embeds them with BioBERT and stores them in ChromaDB.
 - **Hybrid retriever** (`src/retrieval/retriever.py`): runs vector search and BM25 keyword search in parallel, merges the candidates, and reranks them with a cross-encoder.
 - **Web app** (`src/web/app.py`, `web/`): a Flask interface to ask questions, upload new documents, and view evaluation results.
-- **Evaluation script** (`src/evaluation/evaluate_rag.py`): checks whether the expected passage is retrieved for each question in a labelled set and saves the results to `eval_results/`.
+- **Benchmark** (`src/evaluation/benchmark.py`): asks 80 labelled questions three ways (vector only, BM25 only, full pipeline) and reports Hit@1, Hit@5, MRR and speed.
 
 ## Architecture
 
@@ -73,7 +73,7 @@ For each question, both searches return up to 4k candidates (20 each for the def
 - **Reranking:** Cross-Encoder (`cross-encoder/ms-marco-MiniLM-L-6-v2`)
 - **Frontend:** Bootstrap 5, HTML5, CSS, JavaScript
 - **Hardware:** CPU, or NVIDIA GPU with CUDA (optional)
-- **Evaluation:** retrieval hit rate on a labelled question set (`src/evaluation/evaluate_rag.py`)
+- **Evaluation:** Hit@k and MRR on a labelled question set (`src/evaluation/benchmark.py`)
 
 ---
 
@@ -95,21 +95,27 @@ The searchable document collection is the 44 source documents in `data/raw/`.
 
 ## Results
 
-Latest saved evaluation run (`eval_results/latest_summary.json`, March 2026):
+Retrieval benchmark on the 80 evaluation questions whose source passage is in `data/raw` (the other 19 of the 99 have no matching passage, so no retriever could find them). Run with `python -m src.evaluation.benchmark`, k = 5, on an NVIDIA RTX 4050. Raw numbers are in `eval_results/benchmark_summary.json`.
 
-| Metric | Value |
-|---|---|
-| Questions evaluated | 10 |
-| Expected passage retrieved | 5 of 10 (50%) |
+| Mode | Hit@1 | Hit@5 | MRR@5 | Avg time per query |
+|---|---|---|---|---|
+| Vector only (BioBERT) | 39% | 48% | 0.42 | 10 ms |
+| BM25 only | 48% | 66% | 0.55 | 1 ms |
+| **Hybrid + cross-encoder rerank (the app)** | **76%** | **82%** | **0.78** | 132 ms |
 
-This is a small sample, so treat it as a first check rather than a benchmark.
+- **Hit@k**: the correct passage is in the top k results.
+- **MRR@5**: the average of 1 / rank of the first correct passage (0 if it is not in the top 5). 1.0 would mean always first.
+
+Neither search method is strong alone. Combining them and reranking with the cross-encoder lifts Hit@1 from 48% to 76%, at the cost of about 130 ms per query on GPU.
 
 ---
 
 ## Limitations and next steps
 
 - **No answer generation yet.** The app returns ranked passages, not a written answer. Next: add an LLM step (local via Ollama, or an API model).
-- **Small evaluation.** Results above come from 10 questions. Next: run the full 99-question set and compare hit rate and MRR with and without the reranker.
+- **Easy test setting.** The documents in `data/raw` were built from the same dataset's passages, so every answer is guaranteed to be in the collection. Real-world documents would be harder. Next: test on full-text source documents.
+- **Weak vector search.** Vector search alone finds the right passage in the top 5 only 48% of the time. The BioBERT model used was trained for sentence similarity, not search. Next: try a retrieval-trained embedding model.
+- **Score fusion.** The weighted combination of scores has a known flaw (keyword-only matches get full semantic credit). Next: replace it with Reciprocal Rank Fusion and re-run the benchmark.
 - **Not deployed.** It runs locally only. Next: Docker setup and a hosted demo.
 - **Generated files are not in the repo.** `chroma_db/` and `bm25_index.pkl` are built locally by the setup steps below.
 
