@@ -1,8 +1,8 @@
 # app.py
 from flask import Flask, render_template, request, jsonify, redirect, url_for, flash, session, send_from_directory
 from src.retrieval.retriever import HybridRetriever
-from src.evaluation.evaluate_rag import RAGEvaluator
-from ingestion import HealthcareDocumentIngestor
+from src.ingestion.ingestion import HealthcareDocumentIngestor
+from src.generation.generator import AnswerGenerator, answer_question
 import json
 import markdown
 import os
@@ -11,7 +11,8 @@ from werkzeug.utils import secure_filename
 import tempfile
 from pathlib import Path
 
-app = Flask(__name__)
+# Templates and static files live in web/ at the project root (paths are relative to src/web/)
+app = Flask(__name__, template_folder="../../web/templates", static_folder="../../web/static")
 app.secret_key = 'your-secret-key-here-change-this-in-production'  # Change this for production
 app.config['MAX_CONTENT_LENGTH'] = 16 * 1024 * 1024  # 16MB max file size
 app.config['UPLOAD_FOLDER'] = tempfile.gettempdir()
@@ -20,8 +21,8 @@ app.config['ALLOWED_EXTENSIONS'] = {'pdf', 'md', 'txt', 'html'}
 # Initialize RAG components
 print("Loading RAG system...")
 retriever = HybridRetriever()
-evaluator = RAGEvaluator(retriever)
 ingestor = HealthcareDocumentIngestor()
+generator = AnswerGenerator()  # connects to the LLM only when a question is asked
 print("✅ RAG system ready!")
 
 def allowed_file(filename):
@@ -99,41 +100,45 @@ def query():
     question = request.form.get('question', '')
     k = int(request.form.get('k', 5))
     
-    # Get results
-    results = retriever.retrieve(question, k=k)
+    # Retrieve passages, then generate a cited answer from them
+    result = answer_question(retriever, generator, question, k=k)
     
-    # Format for display
+    # Format passages for display
     formatted_results = []
-    for doc, score in results:
-        # Determine score class
+    for s in result['sources']:
+        score = s['score']
         if score > 2.0:
             score_class = "score-high"
         elif score > 1.0:
             score_class = "score-medium"
         else:
             score_class = "score-low"
-        
-        # Check if document is from upload
-        source = doc.metadata.get('source_file', 'Unknown')
-        is_uploaded = doc.metadata.get('source_type') == 'upload' or 'upload' in str(doc.metadata)
             
         formatted_results.append({
+            'number': s['number'],
+            'cited': s['number'] in result['cited'],
             'score': f"{score:.4f}",
             'score_class': score_class,
-            'source': source,
-            'source_type': doc.metadata.get('source_type', 'unknown'),
-            'is_uploaded': is_uploaded,
-            'content': doc.page_content,
-            'preview': doc.page_content[:300] + '...' if len(doc.page_content) > 300 else doc.page_content
+            'source': s['source'],
+            'source_type': s['source_type'],
+            'is_uploaded': s['source_type'] == 'upload',
+            'content': s['content'],
         })
     
     return render_template('results.html', 
                          question=question, 
+                         answer=result['answer'],
+                         answer_error=result['error'],
+                         model=result['model'],
                          results=formatted_results,
                          result_count=len(formatted_results))
 
 @app.route('/evaluate', methods=['GET'])
 def evaluate():
+    # Imported here so the rest of the app works even if the evaluation libraries (ragas) are missing
+    from src.evaluation.evaluate_rag import RAGEvaluator
+    evaluator = RAGEvaluator(retriever)
+    
     # Run quick evaluation
     golden_data = evaluator.load_golden_dataset(sample_size=10)
     df, summary = evaluator.detailed_evaluation(golden_data)
@@ -142,19 +147,15 @@ def evaluate():
 
 @app.route('/api/query', methods=['POST'])
 def api_query():
-    """JSON API endpoint"""
+    """JSON API endpoint: the answer, the passages it cites, and all retrieved passages"""
     data = request.get_json()
     question = data.get('question', '')
     k = data.get('k', 5)
     
-    results = retriever.retrieve(question, k=k)
-    
-    return jsonify([{
-        'score': score,
-        'source': doc.metadata.get('source_file', 'Unknown'),
-        'source_type': doc.metadata.get('source_type', 'unknown'),
-        'content': doc.page_content[:500]  # Limit content length
-    } for doc, score in results])
+    result = answer_question(retriever, generator, question, k=k)
+    for s in result['sources']:
+        s['content'] = s['content'][:500]  # Limit content length
+    return jsonify(result)
 
 @app.route('/clear_uploads', methods=['POST'])
 def clear_uploads():

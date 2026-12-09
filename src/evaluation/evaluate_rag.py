@@ -11,7 +11,7 @@ from ragas.metrics import (
     # context_relevancy is deprecated/removed
 )
 from ragas import evaluate
-from retriever import HybridRetriever
+from src.retrieval.retriever import HybridRetriever
 from langchain.schema import Document
 import time
 import logging

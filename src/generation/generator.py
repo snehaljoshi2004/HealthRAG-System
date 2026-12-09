@@ -1,0 +1,111 @@
+"""Answer generation: turn retrieved passages into a short answer with citations.
+
+Works with any OpenAI-compatible API. Choose one with three settings
+(environment variables, or a .env file in the project root):
+
+    Ollama, local (default):
+        LLM_BASE_URL=http://localhost:11434/v1
+        LLM_MODEL=llama3.2:3b
+    Groq, cloud free tier:
+        LLM_BASE_URL=https://api.groq.com/openai/v1
+        LLM_MODEL=llama-3.3-70b-versatile
+        LLM_API_KEY=your-groq-key
+"""
+import logging
+import os
+import re
+from typing import Dict, List
+
+from openai import OpenAI, OpenAIError
+
+try:  # read settings from a .env file if python-dotenv is installed
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    pass
+
+logger = logging.getLogger(__name__)
+
+LLM_BASE_URL = os.getenv("LLM_BASE_URL", "http://localhost:11434/v1")
+LLM_MODEL = os.getenv("LLM_MODEL", "llama3.2:3b")
+LLM_API_KEY = os.getenv("LLM_API_KEY", "ollama")  # Ollama needs a value but ignores it
+
+# Passages sent to the LLM. 5 chunks of ~520 tokens fit in Ollama's default 4K context.
+MAX_PASSAGES = 5
+
+NOT_FOUND = "I could not find the answer in the provided documents."
+
+SYSTEM_PROMPT = f"""You answer medical questions using ONLY the numbered passages you are given.
+Rules:
+- After each fact, cite the passage it came from in square brackets, like [1] or [2][3].
+- If the passages do not contain the answer, reply exactly: "{NOT_FOUND}"
+- Do not use outside knowledge. Never invent facts, doses or numbers.
+- Answer in 2 to 5 sentences."""
+
+
+def build_prompt(question: str, passages: List[str]) -> str:
+    """Number the passages so the model can cite them as [1], [2], ..."""
+    numbered = "\n\n".join(f"[{i}] {p.strip()}" for i, p in enumerate(passages, 1))
+    return f"Passages:\n\n{numbered}\n\nQuestion: {question}\n\nAnswer with citations:"
+
+
+def find_citations(answer: str, num_passages: int) -> List[int]:
+    """Passage numbers the answer cites, ignoring numbers that don't exist."""
+    found = {int(n) for n in re.findall(r"\[(\d+)\]", answer)}
+    return sorted(n for n in found if 1 <= n <= num_passages)
+
+
+class AnswerGenerator:
+    def __init__(self, base_url: str = LLM_BASE_URL, model: str = LLM_MODEL,
+                 api_key: str = LLM_API_KEY, timeout: float = 120):
+        self.base_url = base_url
+        self.model = model
+        self.client = OpenAI(base_url=base_url, api_key=api_key, timeout=timeout, max_retries=1)
+
+    def generate(self, question: str, passages: List[str]) -> Dict:
+        """Ask the LLM to answer from the passages. Returns the answer and the cited passage numbers."""
+        passages = passages[:MAX_PASSAGES]
+        response = self.client.chat.completions.create(
+            model=self.model,
+            temperature=0,  # same question, same answer: easier to test and evaluate
+            messages=[
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": build_prompt(question, passages)},
+            ],
+        )
+        answer = response.choices[0].message.content or ""
+        # Some models (e.g. Qwen) add hidden reasoning in <think> tags; drop it.
+        answer = re.sub(r"<think>.*?</think>", "", answer, flags=re.DOTALL).strip()
+        return {"answer": answer, "cited": find_citations(answer, len(passages))}
+
+
+def answer_question(retriever, generator: AnswerGenerator, question: str, k: int = 5) -> Dict:
+    """Full RAG: retrieve passages, then generate a cited answer from them.
+
+    If the LLM can't be reached, the passages are still returned with an error
+    message, so the app keeps working as a search tool."""
+    results = retriever.retrieve(question, k=k)
+    sources = [
+        {
+            "number": i,
+            "source": doc.metadata.get("source_file", "Unknown"),
+            "source_type": doc.metadata.get("source_type", "unknown"),
+            "score": float(score),
+            "content": doc.page_content,
+        }
+        for i, (doc, score) in enumerate(results, 1)
+    ]
+
+    output = {"question": question, "answer": None, "cited": [], "error": None,
+              "model": generator.model, "sources": sources}
+    if not sources:
+        output["answer"] = NOT_FOUND
+        return output
+
+    try:
+        output.update(generator.generate(question, [s["content"] for s in sources]))
+    except OpenAIError as e:
+        logger.error(f"LLM call failed: {e}")
+        output["error"] = (f"Could not get an answer from {generator.model} at {generator.base_url} "
+                           f"({e.__class__.__name__}). If you use Ollama, check that it is running.")
+    return output

@@ -1,19 +1,19 @@
 # Healthcare RAG System
 
-A retrieval system for medical documents. Ask a medical question and it finds and ranks the most relevant passages from a set of medical documents, using hybrid search (BM25 + vector) and cross-encoder reranking, with the source document shown for each result. Built with Flask, LangChain and ChromaDB.
-
-**Current status:** this is the retrieval half of a RAG pipeline. The app returns ranked source passages; generating a written answer with an LLM is not built yet (see Limitations and next steps).
+A Retrieval-Augmented Generation (RAG) system for medical documents. Ask a medical question: it finds the most relevant passages with hybrid search (BM25 + vector) and cross-encoder reranking, then an LLM writes a short answer that cites the passages it used. Works with a local model through Ollama or a cloud API such as Groq. Built with Flask, LangChain and ChromaDB.
 
 ---
 
 ## Features
 
+- **Cited Answers**: an LLM answers from the top 5 passages only and cites them as [1], [2]; if the passages don't contain the answer, it says so
+- **Local or Cloud LLM**: any OpenAI-compatible API, chosen with three settings (Ollama by default; Groq, OpenAI and others also work)
 - **Hybrid Search**: BM25 keyword search + semantic vector search (BioBERT embeddings)
 - **Cross-Encoder Reranking**: candidates are rescored with `ms-marco-MiniLM-L-6-v2`; the final score is a weighted mix (70% cross-encoder, 15% BM25, 15% vector)
 - **Document Upload**: PDF, Markdown and TXT files (HTML is accepted but read as plain text)
 - **Source Citations**: every result shows the document it came from
 - **Retrieval Evaluation Page**: checks whether the expected passage is retrieved for questions from the evaluation set
-- **Runs Locally**: no data is sent to external APIs
+- **Can Run Fully Locally**: with Ollama, no data leaves your machine
 - **CPU or GPU**: uses an NVIDIA GPU (CUDA) automatically if one is available, otherwise runs on CPU. Developed on an RTX 4050.
 
 ---
@@ -22,6 +22,8 @@ A retrieval system for medical documents. Ask a medical question and it finds an
 
 - **Ingestion pipeline** (`src/ingestion/ingestion.py`): loads Markdown, TXT and PDF files, splits them into 800-token chunks with 100-token overlap, embeds them with BioBERT and stores them in ChromaDB.
 - **Hybrid retriever** (`src/retrieval/retriever.py`): runs vector search and BM25 keyword search in parallel, merges the candidates, and reranks them with a cross-encoder.
+- **Answer generator** (`src/generation/generator.py`): numbers the retrieved passages, asks the LLM to answer only from them with citations, and checks which passages were cited. If the LLM is unreachable, the app still shows the passages.
+- **Command-line tool** (`src/generation/ask.py`): ask a question from the terminal.
 - **Web app** (`src/web/app.py`, `web/`): a Flask interface to ask questions, upload new documents, and view evaluation results.
 - **Benchmark** (`src/evaluation/benchmark.py`): asks 80 labelled questions three ways (vector only, BM25 only, full pipeline) and reports Hit@1, Hit@5, MRR and speed.
 
@@ -44,10 +46,12 @@ flowchart LR
         K --> M
         M --> R[Cross-encoder rerank<br/>70% cross-encoder<br/>15% BM25, 15% vector]
         R --> O[Top k passages<br/>with sources]
+        O --> L[LLM: Ollama or API<br/>answers from top 5 only]
+        L --> A[Answer with citations<br/>1, 2 ...]
     end
 ```
 
-For each question, both searches return up to 4k candidates (20 each for the default k = 5). The reranker scores every candidate against the question and the top k are shown.
+For each question, both searches return up to 4k candidates (20 each for the default k = 5). The reranker scores every candidate against the question and keeps the top k. The top 5 go to the LLM, numbered, with instructions to answer only from them and cite them.
 
 ---
 
@@ -67,6 +71,7 @@ For each question, both searches return up to 4k candidates (20 each for the def
 ## Technology Stack
 
 - **Backend:** Flask + LangChain
+- **LLM:** Ollama (`llama3.2:3b` by default) or any OpenAI-compatible API, via the `openai` client
 - **Embeddings:** BioBERT (`pritamdeka/BioBERT-mnli-snli-scinli-scitail-mednli-stsb`)
 - **Vector Store:** ChromaDB
 - **Search:** BM25 + vector hybrid
@@ -112,7 +117,7 @@ Neither search method is strong alone. Combining them and reranking with the cro
 
 ## Limitations and next steps
 
-- **No answer generation yet.** The app returns ranked passages, not a written answer. Next: add an LLM step (local via Ollama, or an API model).
+- **Answer quality is not measured yet.** The benchmark measures retrieval only. Next: check how often answers stick to the cited passages (faithfulness) and how often they are correct.
 - **Easy test setting.** The documents in `data/raw` were built from the same dataset's passages, so every answer is guaranteed to be in the collection. Real-world documents would be harder. Next: test on full-text source documents.
 - **Weak vector search.** Vector search alone finds the right passage in the top 5 only 48% of the time. The BioBERT model used was trained for sentence similarity, not search. Next: try a retrieval-trained embedding model.
 - **Score fusion.** The weighted combination of scores has a known flaw (keyword-only matches get full semantic credit). Next: replace it with Reciprocal Rank Fusion and re-run the benchmark.
@@ -128,6 +133,7 @@ Neither search method is strong alone. Combining them and reranking with the cro
 - pip
 - Git
 - Optional: an NVIDIA GPU with CUDA for faster embeddings (CPU works)
+- For answers: [Ollama](https://ollama.com) for a local model, or a free Groq API key
 
 ---
 
@@ -153,9 +159,17 @@ pip install -r requirements/requirements.txt
 #    (creates chroma_db/; takes a few minutes on CPU)
 python -m src.ingestion.ingestion
 
-# 5. Run the application
+# 5. Set up the LLM (pick one)
+#    Local: install Ollama from https://ollama.com, then:
+ollama pull llama3.2:3b
+#    Cloud: copy .env.example to .env and fill in the Groq lines
+
+# 6. Run the application
 #    (on the first run it also builds bm25_index.pkl from chroma_db/)
 python -m src.web.app
+
+# Or ask from the terminal:
+python -m src.generation.ask "What does a positive Babinski sign with muscle atrophy suggest?"
 
 ```
 ---
@@ -173,7 +187,8 @@ http://localhost:5000
 - Type medical question
 - Select number of results (3/5/10)
 - Click Ask Question
-- View the ranked passages with confidence scores and sources
+- Read the answer; the numbers in brackets point to the sources below it
+- Passages the answer used are marked "Cited in answer"
 
 ## Upload Documents
 - Click Upload in navigation

@@ -43,3 +43,6 @@ Flask==2.3.3
 Werkzeug==2.3.7
 Jinja2==3.1.2
 markdown
+
+# Answer generation (any OpenAI-compatible API: Ollama, Groq, OpenAI)
+openai==2.48.0
