@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+venv/
+.venv/
+.env
+
+# Generated indexes (rebuilt by the setup steps in README)
+chroma_db/
+bm25_index.pkl
+models/*.pkl
+
+# Evaluation runs: keep only the latest summary (cited in README)
+eval_results/*
+!eval_results/latest_summary.json
+
+# Editor and OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
