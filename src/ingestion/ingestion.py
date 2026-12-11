@@ -95,19 +95,6 @@ class HealthcareDocumentIngestor:
         
         return self.text_splitter.split_documents(documents)
     
-    def load_webpage(self, url: str) -> List[Document]:
-        """Load and split webpages"""
-        from langchain_community.document_loaders import WebBaseLoader
-        loader = WebBaseLoader(url)
-        documents = loader.load()
-        
-        for doc in documents:
-            doc.metadata["source"] = url
-            doc.metadata["source_file"] = url
-            doc.metadata["source_type"] = "webpage"
-        
-        return self.text_splitter.split_documents(documents)
-    
     def load_markdown_files(self, directory_path: str) -> List[Document]:
         """Load all markdown files from a directory"""
         logger.info(f"Loading markdown files from {directory_path}")

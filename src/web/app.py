@@ -1,11 +1,12 @@
 # app.py
-from flask import Flask, render_template, request, jsonify, redirect, url_for, flash, session, send_from_directory
+from flask import Flask, render_template, request, jsonify, redirect, url_for, flash, session
 from src.retrieval.retriever import HybridRetriever
 from src.ingestion.ingestion import HealthcareDocumentIngestor
 from src.generation.generator import AnswerGenerator, answer_question
 import json
 import markdown
 import os
+import secrets
 import uuid
 from werkzeug.utils import secure_filename
 import tempfile
@@ -13,7 +14,9 @@ from pathlib import Path
 
 # Templates and static files live in web/ at the project root (paths are relative to src/web/)
 app = Flask(__name__, template_folder="../../web/templates", static_folder="../../web/static")
-app.secret_key = 'your-secret-key-here-change-this-in-production'  # Change this for production
+# Secret key signs the session cookie. Set FLASK_SECRET_KEY in .env to keep sessions
+# across restarts; otherwise a random key is generated each time the app starts.
+app.secret_key = os.getenv('FLASK_SECRET_KEY') or secrets.token_hex(32)
 app.config['MAX_CONTENT_LENGTH'] = 16 * 1024 * 1024  # 16MB max file size
 app.config['UPLOAD_FOLDER'] = tempfile.gettempdir()
 app.config['ALLOWED_EXTENSIONS'] = {'pdf', 'md', 'txt', 'html'}
@@ -24,6 +27,18 @@ retriever = HybridRetriever()
 ingestor = HealthcareDocumentIngestor(embeddings=retriever.embeddings)  # reuse the loaded model
 generator = AnswerGenerator()  # connects to the LLM only when a question is asked
 print("✅ RAG system ready!")
+
+MAX_K = 10                 # most passages a single request may ask for
+MAX_QUESTION_LENGTH = 1000  # characters
+
+def parse_k(value, default=5):
+    """Read the number of passages from user input; fall back to the default if it
+    isn't a number, and keep it between 1 and MAX_K."""
+    try:
+        k = int(value)
+    except (TypeError, ValueError):
+        return default
+    return max(1, min(k, MAX_K))
 
 def allowed_file(filename):
     return '.' in filename and filename.rsplit('.', 1)[1].lower() in app.config['ALLOWED_EXTENSIONS']
@@ -102,8 +117,11 @@ def upload():
 
 @app.route('/query', methods=['POST'])
 def query():
-    question = request.form.get('question', '')
-    k = int(request.form.get('k', 5))
+    question = request.form.get('question', '').strip()[:MAX_QUESTION_LENGTH]
+    if not question:
+        flash('Please enter a question', 'error')
+        return redirect(url_for('index'))
+    k = parse_k(request.form.get('k'))
     
     # Retrieve passages, then generate a cited answer from them
     result = answer_question(retriever, generator, question, k=k)
@@ -153,9 +171,11 @@ def evaluate():
 @app.route('/api/query', methods=['POST'])
 def api_query():
     """JSON API endpoint: the answer, the passages it cites, and all retrieved passages"""
-    data = request.get_json()
-    question = data.get('question', '')
-    k = data.get('k', 5)
+    data = request.get_json(silent=True) or {}
+    question = str(data.get('question', '')).strip()[:MAX_QUESTION_LENGTH]
+    if not question:
+        return jsonify({'error': 'Send JSON with a "question" field'}), 400
+    k = parse_k(data.get('k'))
     
     result = answer_question(retriever, generator, question, k=k)
     for s in result['sources']:
@@ -169,10 +189,13 @@ def clear_uploads():
     flash('Upload history cleared', 'info')
     return redirect(url_for('index'))
 
-@app.route('/document/<path:filename>')
-def get_document(filename):
-    """Serve uploaded documents (if needed)"""
-    return send_from_directory(app.config['UPLOAD_FOLDER'], filename)
-
 if __name__ == '__main__':
-    app.run(debug=True, host='0.0.0.0', port=5000)
+    # Debug mode is off by default: its interactive debugger lets anyone who can reach
+    # the page run code, and its auto-reloader loads every model twice.
+    # Set FLASK_DEBUG=1 in .env while developing. HOST=0.0.0.0 makes the app reachable
+    # from other machines (needed in Docker); the default only allows this computer.
+    app.run(
+        debug=os.getenv('FLASK_DEBUG') == '1',
+        host=os.getenv('HOST', '127.0.0.1'),
+        port=int(os.getenv('PORT', 5000)),
+    )

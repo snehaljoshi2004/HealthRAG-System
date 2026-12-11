@@ -14,7 +14,7 @@ A Retrieval-Augmented Generation (RAG) system for medical documents. Ask a medic
 - **Duplicate Removal**: ingestion skips chunks whose text is already in the index
 - **Document Upload**: PDF, Markdown and TXT files (HTML is accepted but read as plain text)
 - **Source Citations**: every result shows the document it came from
-- **Retrieval Evaluation Page**: checks whether the expected passage is retrieved for questions from the evaluation set
+- **Retrieval Evaluation Page**: shows the latest benchmark results (Hit@1, Hit@5, MRR) for each search mode
 - **Can Run Fully Locally**: with Ollama, no data leaves your machine
 - **CPU or GPU**: uses an NVIDIA GPU (CUDA) automatically if one is available, otherwise runs on CPU. Developed on an RTX 4050.
 
@@ -28,6 +28,7 @@ A Retrieval-Augmented Generation (RAG) system for medical documents. Ask a medic
 - **Command-line tool** (`src/generation/ask.py`): ask a question from the terminal.
 - **Web app** (`src/web/app.py`, `web/`): a Flask interface to ask questions, upload new documents, and view evaluation results.
 - **Benchmark** (`src/evaluation/benchmark.py`): asks 80 labelled questions four ways (vector only, BM25 only, hybrid with RRF, full pipeline with reranker) and reports Hit@1, Hit@5, MRR and speed.
+- **Tests** (`tests/`): 20 `pytest` tests for rank fusion, reranking, uploads, duplicate removal, citations and the benchmark's matching rules. They use small fake inputs, so they run in seconds without models or an LLM.
 
 ## Architecture
 
@@ -170,6 +171,8 @@ ollama pull llama3.2:3b
 
 # 6. Run the application
 #    (on the first run it also builds bm25_index.pkl from chroma_db/)
+#    Debug mode is off by default; set FLASK_DEBUG=1 in .env while developing
+#    (see .env.example for all settings)
 python -m src.web.app
 
 # Or ask from the terminal:
@@ -203,9 +206,15 @@ http://localhost:5000
 
 ## View Evaluation
 - Click Evaluate in navigation
-- See how often the expected passage was retrieved
-- Check performance by complexity level
-- See the average confidence score of the top result
+- See Hit@1, Hit@5 and MRR for the full pipeline
+- Compare vector only, BM25 only, hybrid with RRF and hybrid + reranker
+- Refresh the numbers with `python -m src.evaluation.benchmark`
+
+## Run the tests
+```bash
+pip install pytest
+python -m pytest
+```
 
 ## Use Example Questions
 - Click any example question on home page
