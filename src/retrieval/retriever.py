@@ -1,6 +1,7 @@
 # hybrid_retriever.py
 import os
 import pickle
+import re
 import numpy as np
 from typing import List, Tuple, Dict, Any
 from rank_bm25 import BM25Okapi
@@ -14,6 +15,22 @@ from pathlib import Path
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
+
+# Version of the saved BM25 file. Bump it whenever _tokenize changes, so old
+# index files (built with the old tokenizer) are rebuilt automatically.
+BM25_FORMAT = 2
+
+# Very common English words. They appear in almost every chunk, so for BM25
+# they add noise rather than meaning.
+STOPWORDS = set("""
+a about above after again against all am an and any are as at be because been before being below
+between both but by can could did do does doing down during each few for from further had has have
+having he her here hers herself him himself his how i if in into is it its itself just me more most
+my myself no nor not now of off on once only or other our ours ourselves out over own same she should
+so some such than that the their theirs them themselves then there these they this those through to
+too under until up very was we were what when where which while who whom why will with would you your
+yours yourself yourselves
+""".split())
 
 class HybridRetriever:
     def __init__(self, persist_directory="./chroma_db", bm25_index_path="./bm25_index.pkl"):
@@ -56,7 +73,13 @@ class HybridRetriever:
         if os.path.exists(self.bm25_index_path):
             logger.info("Loading existing BM25 index...")
             with open(self.bm25_index_path, 'rb') as f:
-                chunks, bm25 = pickle.load(f)
+                saved = pickle.load(f)
+            
+            # Files from before BM25_FORMAT existed are plain (chunks, bm25) tuples
+            if not isinstance(saved, dict) or saved.get('format') != BM25_FORMAT:
+                logger.info("BM25 index was built with an older tokenizer, rebuilding...")
+                return self._build_bm25()
+            chunks, bm25 = saved['chunks'], saved['bm25']
             
             # The saved index is stale if ChromaDB has changed since it was built
             # (e.g. ingestion was re-run or documents were uploaded)
@@ -98,7 +121,7 @@ class HybridRetriever:
         # Save for future use
         logger.info(f"Saving BM25 index to {self.bm25_index_path}")
         with open(self.bm25_index_path, 'wb') as f:
-            pickle.dump((chunks, bm25), f)
+            pickle.dump({'format': BM25_FORMAT, 'chunks': chunks, 'bm25': bm25}, f)
         
         return chunks, bm25
     
@@ -125,8 +148,12 @@ class HybridRetriever:
         return len(new_chunks)
     
     def _tokenize(self, text: str) -> List[str]:
-        """Simple tokenizer for BM25"""
-        return text.lower().split()
+        """Tokenizer for BM25:
+        - words are runs of letters and digits, so punctuation doesn't stop matches
+          ("ALS?" and "(ALS)." both become "als"); letters such as č and ž are kept
+        - stopwords and single characters (answer options like "A.", stray letters)
+          are dropped, because they match almost everything"""
+        return [w for w in re.findall(r"\w+", text.lower()) if len(w) > 1 and w not in STOPWORDS]
     
     # Standard constant for Reciprocal Rank Fusion (from the original RRF paper)
     RRF_K = 60

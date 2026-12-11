@@ -108,16 +108,17 @@ Retrieval benchmark on the 80 evaluation questions whose source passage is in `d
 | Mode | Hit@1 | Hit@5 | MRR@5 | Avg time per query |
 |---|---|---|---|---|
 | Vector only (BioBERT) | 39% | 48% | 0.42 | 9 ms |
-| BM25 only | 48% | 65% | 0.54 | 1 ms |
-| Hybrid, merged with RRF (no reranker) | 39% | 49% | 0.42 | 11 ms |
-| **Hybrid + cross-encoder rerank (the app)** | **78%** | **82%** | **0.79** | 129 ms |
+| BM25 only | 71% | 82% | 0.76 | 1 ms |
+| Hybrid, merged with RRF (no reranker) | 44% | 69% | 0.52 | 10 ms |
+| **Hybrid + cross-encoder rerank (the app)** | **78%** | **82%** | **0.79** | 116 ms |
 
 - **Hit@k**: the correct passage is in the top k results.
 - **MRR@5**: the average of 1 / rank of the first correct passage (0 if it is not in the top 5). 1.0 would mean always first.
 
 **What this shows:**
-- Neither search method is strong alone, and merging them with RRF does not help by itself: RRF rewards chunks found by both searches, and because vector search is weak, loosely related passages that both searches return can push BM25's best match down.
-- The cross-encoder reranker is what makes hybrid search work. It reads each candidate together with the question and lifts Hit@1 from 39% (RRF alone) and 48% (best single method) to 78%, at the cost of about 120 ms per query on GPU.
+- **Keyword search is strong on medical questions**, which are full of exact rare terms. Fixing the BM25 tokenizer (punctuation such as "ALS?" or "(ALS)" used to block matches) raised BM25 Hit@1 from 48% to 71%.
+- **Vector search is weak here** (BioBERT was trained for sentence similarity, not search). Merged with equal weight using RRF, it pulls results below BM25 alone.
+- **The cross-encoder reranker gives the best order**: Hit@1 78% vs 71% for BM25 alone. It reorders candidates but cannot add new ones, so Hit@5 stays at 82%. The cost is about 115 ms per query on GPU.
 
 ---
 
@@ -125,7 +126,7 @@ Retrieval benchmark on the 80 evaluation questions whose source passage is in `d
 
 - **Answer quality is not measured yet.** The benchmark measures retrieval only. Next: check how often answers stick to the cited passages (faithfulness) and how often they are correct.
 - **Easy test setting.** The documents in `data/raw` were built from the same dataset's passages, so every answer is guaranteed to be in the collection. Real-world documents would be harder. Next: test on full-text source documents.
-- **Weak vector search.** Vector search alone finds the right passage in the top 5 only 48% of the time. The BioBERT model used was trained for sentence similarity, not search. Next: try a retrieval-trained embedding model.
+- **Weak vector search.** Vector search alone finds the right passage in the top 5 only 48% of the time, and it pulls RRF fusion below BM25 alone. The BioBERT model used was trained for sentence similarity, not search. Next: try a retrieval-trained embedding model, or give BM25 more weight in the fusion.
 - **Not deployed.** It runs locally only. Next: Docker setup and a hosted demo.
 - **Generated files are not in the repo.** `chroma_db/` and `bm25_index.pkl` are built locally by the setup steps below.
 
