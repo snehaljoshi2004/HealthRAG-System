@@ -3,12 +3,12 @@ from flask import Flask, render_template, request, jsonify, redirect, url_for, f
 from src.retrieval.retriever import HybridRetriever
 from src.ingestion.ingestion import HealthcareDocumentIngestor
 from src.generation.generator import AnswerGenerator, answer_question
+import hashlib
 import json
 import os
 import secrets
 import uuid
 from werkzeug.utils import secure_filename
-import tempfile
 
 # Templates and static files live in web/ at the project root (paths are relative to src/web/)
 app = Flask(__name__, template_folder="../../web/templates", static_folder="../../web/static")
@@ -16,7 +16,9 @@ app = Flask(__name__, template_folder="../../web/templates", static_folder="../.
 # across restarts; otherwise a random key is generated each time the app starts.
 app.secret_key = os.getenv('FLASK_SECRET_KEY') or secrets.token_hex(32)
 app.config['MAX_CONTENT_LENGTH'] = 16 * 1024 * 1024  # 16MB max file size
-app.config['UPLOAD_FOLDER'] = tempfile.gettempdir()
+# Uploaded files are kept here, so re-running ingestion includes them (ignored by Git)
+app.config['UPLOAD_FOLDER'] = os.path.join('data', 'uploads')
+os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
 app.config['ALLOWED_EXTENSIONS'] = {'pdf', 'md', 'txt', 'html'}
 
 # Initialize RAG components
@@ -54,60 +56,56 @@ def upload():
             return redirect(request.url)
         
         files = request.files.getlist('files[]')
-        uploaded_files = []
+        all_chunks = []
+        processed = 0
         
         for file in files:
-            if file and allowed_file(file.filename):
-                filename = secure_filename(file.filename)
-                # Add timestamp to avoid duplicates
-                unique_filename = f"{uuid.uuid4().hex}_{filename}"
-                filepath = os.path.join(app.config['UPLOAD_FOLDER'], unique_filename)
-                file.save(filepath)
-                uploaded_files.append(filepath)
+            if not (file and allowed_file(file.filename)):
+                if file and file.filename:
+                    flash(f'Skipped {file.filename}: only PDF, Markdown, TXT and HTML files are supported', 'warning')
+                continue
+            
+            filename = secure_filename(file.filename)
+            content = file.read()
+            # Name the stored file after its content, so the same file uploaded twice is kept once
+            stored_name = f"{hashlib.sha256(content).hexdigest()[:12]}_{filename}"
+            filepath = os.path.join(app.config['UPLOAD_FOLDER'], stored_name)
+            with open(filepath, 'wb') as f:
+                f.write(content)
+            
+            try:
+                documents = ingestor.load_file(filepath, display_name=filename, uploaded=True)
+            except Exception as e:
+                os.remove(filepath)
+                flash(f'Could not read {filename}: {e}', 'error')
+                continue
+            
+            if not documents:
+                os.remove(filepath)
+                flash(f'No text found in {filename} (it is empty, or a scanned PDF without a text layer)', 'warning')
+                continue
+            
+            all_chunks.extend(ingestor.chunk_documents(documents))
+            processed += 1
         
-        if uploaded_files:
-            # Process and ingest documents
-            flash(f'Uploaded {len(uploaded_files)} files. Processing...', 'info')
+        if all_chunks:
+            # Add to ChromaDB and rebuild BM25, so both searches find the new chunks
+            added = retriever.add_documents(all_chunks)
             
-            all_chunks = []
-            for filepath in uploaded_files:
-                try:
-                    if filepath.endswith('.pdf'):
-                        chunks = ingestor.load_pdf(filepath)
-                    elif filepath.endswith('.md'):
-                        chunks = ingestor.load_markdown(filepath)
-                    elif filepath.endswith(('.txt', '.html')):
-                        chunks = ingestor.load_text(filepath)
-                    
-                    all_chunks.extend(chunks)
-                    
-                    # Clean up temp file
-                    try:
-                        os.remove(filepath)
-                    except:
-                        pass
-                        
-                except Exception as e:
-                    flash(f'Error processing {os.path.basename(filepath)}: {str(e)}', 'error')
+            # Store info in session
+            session['last_upload'] = {
+                'count': processed,
+                'chunks': added
+            }
             
-            if all_chunks:
-                # Add to ChromaDB and rebuild BM25, so both searches find the new chunks
-                added = retriever.add_documents(all_chunks)
-                
-                # Store info in session
-                session['last_upload'] = {
-                    'count': len(uploaded_files),
-                    'chunks': added
-                }
-                
-                if added:
-                    skipped = len(all_chunks) - added
-                    note = f' ({skipped} already in the index were skipped)' if skipped else ''
-                    flash(f'✅ Successfully processed {len(uploaded_files)} files into {added} new chunks{note}!', 'success')
-                else:
-                    flash('These documents are already in the index, nothing new was added', 'info')
+            if added:
+                skipped = len(all_chunks) - added
+                note = f' ({skipped} already in the index were skipped)' if skipped else ''
+                flash(f'✅ Successfully processed {processed} files into {added} new chunks{note}!', 'success')
             else:
-                flash('No content could be extracted from uploaded files', 'warning')
+                flash('These documents are already in the index, nothing new was added', 'info')
+        elif not files or not any(f.filename for f in files):
+            flash('No files selected', 'error')
         
         return redirect(url_for('index'))
     
@@ -177,6 +175,13 @@ def api_query():
     for s in result['sources']:
         s['content'] = s['content'][:500]  # Limit content length
     return jsonify(result)
+
+@app.errorhandler(413)
+def file_too_large(error):
+    """Uploads over MAX_CONTENT_LENGTH: show a message instead of a bare error page"""
+    limit_mb = app.config['MAX_CONTENT_LENGTH'] // (1024 * 1024)
+    flash(f'Upload too large: the limit is {limit_mb} MB per upload', 'error')
+    return redirect(url_for('upload'))
 
 @app.route('/clear_uploads', methods=['POST'])
 def clear_uploads():

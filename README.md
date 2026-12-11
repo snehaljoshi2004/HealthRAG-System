@@ -12,7 +12,7 @@ A Retrieval-Augmented Generation (RAG) system for medical documents. Ask a medic
 - **Rank Fusion**: vector and BM25 candidates are merged with Reciprocal Rank Fusion (RRF), which uses positions, not raw scores
 - **Cross-Encoder Reranking**: candidates are rescored with `ms-marco-MiniLM-L-6-v2` and ordered by its relevance score (0 to 1)
 - **Duplicate Removal**: ingestion skips chunks whose text is already in the index
-- **Document Upload**: PDF, Markdown and TXT files (HTML is accepted but read as plain text)
+- **Document Upload**: PDF, Markdown, TXT and HTML files (HTML is read as plain text; Windows-encoded text files work too). Uploads are kept in `data/uploads/`, so re-running ingestion includes them
 - **Source Citations**: every result shows the document it came from
 - **Retrieval Evaluation Page**: shows the latest benchmark results (Hit@1, Hit@5, MRR) for each search mode
 - **Can Run Fully Locally**: with Ollama, no data leaves your machine

@@ -57,43 +57,63 @@ class HealthcareDocumentIngestor:
         except:
             return len(text) // 4
     
-    def load_pdf(self, file_path: str) -> List[Document]:
-        """Load and split PDF documents"""
-        loader = PyPDFLoader(file_path)
-        documents = loader.load()
-        
-        # Add source metadata
-        for doc in documents:
-            doc.metadata["source"] = file_path
-            doc.metadata["source_file"] = os.path.basename(file_path)
-            doc.metadata["source_type"] = "pdf"
-        
-        return self.text_splitter.split_documents(documents)
+    @staticmethod
+    def read_text_file(file_path: str) -> str:
+        """Read a text file in UTF-8, or in the Windows encoding (cp1252) that
+        Notepad often uses. latin-1 is the last resort: it can read any bytes."""
+        with open(file_path, 'rb') as f:
+            data = f.read()
+        for encoding in ('utf-8-sig', 'cp1252', 'latin-1'):  # utf-8-sig also removes a BOM
+            try:
+                return data.decode(encoding)
+            except UnicodeDecodeError:
+                continue
     
-    def load_markdown(self, file_path: str) -> List[Document]:
-        """Load and split markdown files"""
-        loader = TextLoader(file_path, encoding='utf-8')
-        documents = loader.load()
+    def load_file(self, file_path: str, display_name: str = None, uploaded: bool = False) -> List[Document]:
+        """
+        Load one PDF, Markdown, text or HTML file (HTML is read as plain text).
+        display_name is the name shown as the source (uploads are stored with a
+        prefix to keep names unique). Returns no documents if the file has no text,
+        e.g. an empty file or a scanned PDF without a text layer.
+        """
+        extension = os.path.splitext(file_path)[1].lower()
+        if extension == '.pdf':
+            documents = PyPDFLoader(file_path).load()
+            source_type = 'pdf'
+        elif extension in ('.md', '.txt', '.html'):
+            documents = [Document(page_content=self.read_text_file(file_path))]
+            source_type = 'markdown' if extension == '.md' else 'text'
+        else:
+            raise ValueError(f"Unsupported file type: {extension}")
         
+        documents = [doc for doc in documents if doc.page_content.strip()]
         for doc in documents:
             doc.metadata["source"] = file_path
-            doc.metadata["source_file"] = os.path.basename(file_path)
-            doc.metadata["source_type"] = "markdown"
-        
-        return self.text_splitter.split_documents(documents)
+            doc.metadata["source_file"] = display_name or os.path.basename(file_path)
+            doc.metadata["source_type"] = 'upload' if uploaded else source_type
+            if uploaded:
+                doc.metadata["uploaded"] = True
+        return documents
     
-    def load_text(self, file_path: str) -> List[Document]:
-        """Load and split text files (for uploads)"""
-        loader = TextLoader(file_path, encoding='utf-8')
-        documents = loader.load()
+    @staticmethod
+    def upload_display_name(stored_name: str) -> str:
+        """Uploads are stored as '<12-character id>_<original name>'; return the original name."""
+        prefix, sep, rest = stored_name.partition('_')
+        return rest if sep and len(prefix) == 12 else stored_name
+    
+    def collect_documents(self, raw_directory: str, uploads_directory: str = "data/uploads") -> List[Document]:
+        """All documents to index: the Markdown files in data/raw plus every
+        file uploaded through the web app (kept in data/uploads)."""
+        documents = self.load_markdown_files(raw_directory)
         
-        for doc in documents:
-            doc.metadata["source"] = file_path
-            doc.metadata["source_file"] = os.path.basename(file_path)
-            doc.metadata["source_type"] = "upload"  # Mark as uploaded
-            doc.metadata["uploaded"] = True
-        
-        return self.text_splitter.split_documents(documents)
+        if os.path.isdir(uploads_directory):
+            for name in sorted(os.listdir(uploads_directory)):
+                file_path = os.path.join(uploads_directory, name)
+                try:
+                    documents.extend(self.load_file(file_path, display_name=self.upload_display_name(name), uploaded=True))
+                except Exception as e:
+                    logger.error(f"  Could not load uploaded file {name}: {e}")
+        return documents
     
     def load_markdown_files(self, directory_path: str) -> List[Document]:
         """Load all markdown files from a directory"""
@@ -204,8 +224,8 @@ class HealthcareDocumentIngestor:
         logger.info("STARTING DOCUMENT INGESTION")
         logger.info("="*60)
         
-        # Load documents
-        documents = self.load_markdown_files(directory_path)
+        # Load documents (data/raw plus files uploaded through the web app)
+        documents = self.collect_documents(directory_path)
         
         if not documents:
             logger.error("No documents found")

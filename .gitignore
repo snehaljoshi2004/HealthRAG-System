@@ -20,3 +20,6 @@ eval_results/*
 .idea/
 .DS_Store
 Thumbs.db
+
+# Files uploaded through the web app (kept locally so re-ingestion includes them)
+data/uploads/

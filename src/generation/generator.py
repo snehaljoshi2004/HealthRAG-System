@@ -50,9 +50,20 @@ def build_prompt(question: str, passages: List[str]) -> str:
 
 
 def find_citations(answer: str, num_passages: int) -> List[int]:
-    """Passage numbers the answer cites, ignoring numbers that don't exist."""
-    found = {int(n) for n in re.findall(r"\[(\d+)\]", answer)}
-    return sorted(n for n in found if 1 <= n <= num_passages)
+    """Passage numbers the answer cites, ignoring numbers that don't exist.
+
+    LLMs don't always follow the [1][2] style we ask for, so this also reads
+    [1, 2], [1-3], [1 and 2] and [Passage 2]. Only numbers inside square
+    brackets count, so doses like "2-4 mg" in the text are not mistaken for citations."""
+    found = set()
+    # Each [...] that contains at least one digit
+    for inside in re.findall(r"\[([^\[\]]*\d[^\[\]]*)\]", answer):
+        # Single numbers ("2") and ranges ("1-3", "1–3")
+        for start, end in re.findall(r"(\d+)\s*(?:[-–]\s*(\d+))?", inside):
+            low, high = sorted((int(start), int(end or start)))
+            # Clip to real passages (also keeps a huge range like [1-999999] cheap)
+            found.update(range(max(low, 1), min(high, num_passages) + 1))
+    return sorted(found)
 
 
 class AnswerGenerator:
