@@ -21,7 +21,7 @@ app.config['ALLOWED_EXTENSIONS'] = {'pdf', 'md', 'txt', 'html'}
 # Initialize RAG components
 print("Loading RAG system...")
 retriever = HybridRetriever()
-ingestor = HealthcareDocumentIngestor()
+ingestor = HealthcareDocumentIngestor(embeddings=retriever.embeddings)  # reuse the loaded model
 generator = AnswerGenerator()  # connects to the LLM only when a question is asked
 print("✅ RAG system ready!")
 
@@ -78,16 +78,21 @@ def upload():
                     flash(f'Error processing {os.path.basename(filepath)}: {str(e)}', 'error')
             
             if all_chunks:
-                # Ingest to vectorstore
-                ingestor.ingest_documents(all_chunks)
+                # Add to ChromaDB and rebuild BM25, so both searches find the new chunks
+                added = retriever.add_documents(all_chunks)
                 
                 # Store info in session
                 session['last_upload'] = {
                     'count': len(uploaded_files),
-                    'chunks': len(all_chunks)
+                    'chunks': added
                 }
                 
-                flash(f'✅ Successfully processed {len(uploaded_files)} files into {len(all_chunks)} chunks!', 'success')
+                if added:
+                    skipped = len(all_chunks) - added
+                    note = f' ({skipped} already in the index were skipped)' if skipped else ''
+                    flash(f'✅ Successfully processed {len(uploaded_files)} files into {added} new chunks{note}!', 'success')
+                else:
+                    flash('These documents are already in the index, nothing new was added', 'info')
             else:
                 flash('No content could be extracted from uploaded files', 'warning')
         

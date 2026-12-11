@@ -52,15 +52,23 @@ class HybridRetriever:
         logger.info("✓ Hybrid retriever ready!")
     
     def _load_or_create_bm25(self) -> Tuple[List[Dict], BM25Okapi]:
-        """Load existing BM25 index or create a new one"""
-        
-        # Check if BM25 index exists
+        """Load the saved BM25 index if it matches ChromaDB, otherwise rebuild it"""
         if os.path.exists(self.bm25_index_path):
             logger.info("Loading existing BM25 index...")
             with open(self.bm25_index_path, 'rb') as f:
-                return pickle.load(f)
+                chunks, bm25 = pickle.load(f)
+            
+            # The saved index is stale if ChromaDB has changed since it was built
+            # (e.g. ingestion was re-run or documents were uploaded)
+            stored = len(self.vectorstore.get(include=[])['ids'])
+            if len(chunks) == stored:
+                return chunks, bm25
+            logger.info(f"BM25 index is out of date ({len(chunks)} chunks vs {stored} in ChromaDB), rebuilding...")
         
-        # Create new BM25 index
+        return self._build_bm25()
+    
+    def _build_bm25(self) -> Tuple[List[Dict], BM25Okapi]:
+        """Build the BM25 index from every chunk in ChromaDB and save it"""
         logger.info("Creating BM25 index from chunks...")
         
         # Get all chunks from vectorstore
@@ -75,6 +83,12 @@ class HybridRetriever:
                 'metadata': all_docs['metadatas'][i] if all_docs['metadatas'] else {}
             })
         
+        if not chunks:
+            raise RuntimeError(
+                f"No documents found in {self.persist_directory}. "
+                "Build the index first: python -m src.ingestion.ingestion"
+            )
+        
         # Prepare tokenized corpus for BM25
         tokenized_corpus = [self._tokenize(chunk['text']) for chunk in chunks]
         
@@ -87,6 +101,28 @@ class HybridRetriever:
             pickle.dump((chunks, bm25), f)
         
         return chunks, bm25
+    
+    def add_documents(self, chunks: List[Document]) -> int:
+        """
+        Add new chunks (e.g. from an upload) to ChromaDB and rebuild BM25,
+        so both searches can find them. Chunks already in the index are skipped.
+        Returns how many chunks were added.
+        """
+        existing = {chunk['text'] for chunk in self.chunks}
+        new_chunks = []
+        for chunk in chunks:
+            if chunk.page_content not in existing:
+                existing.add(chunk.page_content)
+                new_chunks.append(chunk)
+        
+        if not new_chunks:
+            logger.info("All uploaded chunks are already in the index")
+            return 0
+        
+        self.vectorstore.add_documents(new_chunks)
+        self.chunks, self.bm25 = self._build_bm25()
+        logger.info(f"Added {len(new_chunks)} chunks; BM25 now covers {len(self.chunks)} chunks")
+        return len(new_chunks)
     
     def _tokenize(self, text: str) -> List[str]:
         """Simple tokenizer for BM25"""

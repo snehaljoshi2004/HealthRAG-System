@@ -18,7 +18,7 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 class HealthcareDocumentIngestor:
-    def __init__(self, persist_directory: str = "./chroma_db"):
+    def __init__(self, persist_directory: str = "./chroma_db", embeddings=None):
         self.persist_directory = persist_directory
         
         # Detect GPU automatically
@@ -28,13 +28,17 @@ class HealthcareDocumentIngestor:
         # Initialize tokenizer for accurate counting
         self.tokenizer = tiktoken.get_encoding("cl100k_base")
         
-        # Use a biomedical embedding model optimized for healthcare
-        logger.info("Loading embedding model...")
-        self.embeddings = HuggingFaceEmbeddings(
-            model_name="pritamdeka/BioBERT-mnli-snli-scinli-scitail-mednli-stsb",
-            model_kwargs={'device': self.device},
-            encode_kwargs={'normalize_embeddings': True}
-        )
+        # Use a biomedical embedding model optimized for healthcare.
+        # The web app passes in the retriever's model so it is loaded only once.
+        if embeddings is not None:
+            self.embeddings = embeddings
+        else:
+            logger.info("Loading embedding model...")
+            self.embeddings = HuggingFaceEmbeddings(
+                model_name="pritamdeka/BioBERT-mnli-snli-scinli-scitail-mednli-stsb",
+                model_kwargs={'device': self.device},
+                encode_kwargs={'normalize_embeddings': True}
+            )
         
         # Chunking strategy: 500-800 tokens with 100 token overlap
         self.text_splitter = RecursiveCharacterTextSplitter(
@@ -197,6 +201,16 @@ class HealthcareDocumentIngestor:
         
         return vectorstore
     
+    def clear_index(self, bm25_index_path: str = "./bm25_index.pkl"):
+        """Delete the stored index and the BM25 file, so a re-run rebuilds
+        the index from scratch instead of adding a second copy of everything."""
+        if os.path.exists(self.persist_directory):
+            Chroma(persist_directory=self.persist_directory, embedding_function=self.embeddings).delete_collection()
+            logger.info(f"Cleared the existing index in {self.persist_directory}")
+        if os.path.exists(bm25_index_path):
+            os.remove(bm25_index_path)
+            logger.info(f"Deleted {bm25_index_path} (it will be rebuilt on the next app start)")
+    
     def process_directory(self, directory_path: str) -> Chroma:
         """Complete pipeline: load, chunk, ingest"""
         logger.info("="*60)
@@ -212,6 +226,9 @@ class HealthcareDocumentIngestor:
         
         # Chunk documents
         chunks = self.chunk_documents(documents)
+        
+        # Start from an empty index so re-running doesn't duplicate everything
+        self.clear_index()
         
         # Ingest to vectorstore
         vectorstore = self.ingest_documents(chunks)
