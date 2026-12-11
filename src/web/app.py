@@ -4,13 +4,11 @@ from src.retrieval.retriever import HybridRetriever
 from src.ingestion.ingestion import HealthcareDocumentIngestor
 from src.generation.generator import AnswerGenerator, answer_question
 import json
-import markdown
 import os
 import secrets
 import uuid
 from werkzeug.utils import secure_filename
 import tempfile
-from pathlib import Path
 
 # Templates and static files live in web/ at the project root (paths are relative to src/web/)
 app = Flask(__name__, template_folder="../../web/templates", static_folder="../../web/static")
@@ -158,14 +156,12 @@ def query():
 
 @app.route('/evaluate', methods=['GET'])
 def evaluate():
-    # Imported here so the rest of the app works even if the evaluation libraries (ragas) are missing
-    from src.evaluation.evaluate_rag import RAGEvaluator
-    evaluator = RAGEvaluator(retriever)
-    
-    # Run quick evaluation
-    golden_data = evaluator.load_golden_dataset(sample_size=10)
-    df, summary = evaluator.detailed_evaluation(golden_data)
-    
+    """Show the latest saved benchmark (run: python -m src.evaluation.benchmark)"""
+    summary_path = os.path.join('eval_results', 'benchmark_summary.json')
+    summary = None
+    if os.path.exists(summary_path):
+        with open(summary_path, encoding='utf-8') as f:
+            summary = json.load(f)
     return render_template('evaluation.html', summary=summary)
 
 @app.route('/api/query', methods=['POST'])
