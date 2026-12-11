@@ -106,10 +106,10 @@ def query():
     # Format passages for display
     formatted_results = []
     for s in result['sources']:
-        score = s['score']
-        if score > 2.0:
+        score = s['score']  # cross-encoder relevance, 0 to 1
+        if score > 0.7:
             score_class = "score-high"
-        elif score > 1.0:
+        elif score > 0.3:
             score_class = "score-medium"
         else:
             score_class = "score-low"

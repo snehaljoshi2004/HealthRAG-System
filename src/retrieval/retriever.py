@@ -92,109 +92,83 @@ class HybridRetriever:
         """Simple tokenizer for BM25"""
         return text.lower().split()
     
-    def hybrid_search(self, query: str, k: int = 10) -> List[Dict]:
+    # Standard constant for Reciprocal Rank Fusion (from the original RRF paper)
+    RRF_K = 60
+
+    def hybrid_search(self, query: str, k: int = 20) -> List[Dict]:
         """
-        Perform hybrid search combining:
-        - Vector search (semantic)
-        - BM25 search (keyword)
+        Get k candidates from vector search and k from BM25, then merge them
+        with Reciprocal Rank Fusion: each list adds 1 / (60 + rank).
+        RRF uses only positions, so the two incompatible score scales are never
+        mixed, and a chunk found by both lists gets credit from both.
+        Returns the candidates sorted by RRF score, best first.
         """
-        # Vector search
-        vector_results = self.vectorstore.similarity_search_with_score(query, k=k*2)
-        
-        # BM25 search
-        tokenized_query = self._tokenize(query)
-        bm25_scores = self.bm25.get_scores(tokenized_query)
-        
-        # Get top BM25 results
-        bm25_top_indices = np.argsort(bm25_scores)[-k*2:][::-1]
-        
-        # Combine results
-        all_candidates = []
-        seen_texts = set()
-        
-        # Add vector results
-        for doc, score in vector_results:
-            text = doc.page_content
-            if text not in seen_texts:
-                seen_texts.add(text)
-                all_candidates.append({
-                    'document': doc,
-                    'vector_score': score,
-                    'bm25_score': 0.0,
-                    'text': text
-                })
-        
-        # Add BM25 results (avoid duplicates)
-        for idx in bm25_top_indices:
+        candidates = {}  # chunk text -> candidate
+
+        # Vector search (rank 1 = closest in meaning)
+        vector_results = self.vectorstore.similarity_search_with_score(query, k=k)
+        for rank, (doc, _distance) in enumerate(vector_results, 1):
+            candidates[doc.page_content] = {
+                'document': doc,
+                'text': doc.page_content,
+                'vector_rank': rank,
+                'bm25_rank': None,
+            }
+
+        # BM25 search (rank 1 = best keyword match)
+        bm25_scores = self.bm25.get_scores(self._tokenize(query))
+        bm25_top_indices = np.argsort(bm25_scores)[::-1][:k]
+        for rank, idx in enumerate(bm25_top_indices, 1):
+            if bm25_scores[idx] <= 0:
+                break  # no query word appears in this or any lower-ranked chunk
             text = self.chunks[idx]['text']
-            if text not in seen_texts:
-                seen_texts.add(text)
-                doc = Document(
-                    page_content=text,
-                    metadata=self.chunks[idx]['metadata']
-                )
-                all_candidates.append({
-                    'document': doc,
-                    'vector_score': 0.0,
-                    'bm25_score': bm25_scores[idx],
-                    'text': text
-                })
-        
-        return all_candidates
+            if text not in candidates:
+                candidates[text] = {
+                    'document': Document(page_content=text, metadata=self.chunks[idx]['metadata']),
+                    'text': text,
+                    'vector_rank': None,
+                    'bm25_rank': None,
+                }
+            candidates[text]['bm25_rank'] = rank
+
+        # Reciprocal Rank Fusion
+        for cand in candidates.values():
+            cand['rrf_score'] = sum(
+                1.0 / (self.RRF_K + r) for r in (cand['vector_rank'], cand['bm25_rank']) if r
+            )
+
+        return sorted(candidates.values(), key=lambda c: c['rrf_score'], reverse=True)
     
     def rerank(self, query: str, candidates: List[Dict], top_k: int = 5) -> List[Tuple[Document, float]]:
         """
-        Rerank candidates using cross-encoder
+        Rescore candidates with the cross-encoder, which reads the question and
+        each passage together, and order them by its score alone.
+        The raw score is turned into a 0-1 relevance value with a sigmoid.
         """
         if not candidates:
             return []
         
-        # Prepare pairs for cross-encoder
         pairs = [[query, cand['text']] for cand in candidates]
+        cross_scores = np.asarray(self.cross_encoder.predict(pairs, show_progress_bar=False), dtype=float)
+        relevance = 1.0 / (1.0 + np.exp(-cross_scores))
         
-        # Get cross-encoder scores
-        cross_scores = self.cross_encoder.predict(pairs)
-        
-        # Combine scores
-        final_scores = []
-        for i, cand in enumerate(candidates):
-            # Normalize scores (lower vector_score is better, so we invert)
-            vector_score = 1.0 / (1.0 + cand.get('vector_score', 100.0))
-            
-            # Normalize BM25 score (higher is better)
-            max_bm25 = max([c.get('bm25_score', 0) for c in candidates]) or 1.0
-            bm25_score = cand.get('bm25_score', 0) / max_bm25
-            
-            # Cross-encoder score (higher is better)
-            cross_score = (cross_scores[i] + 1) / 2  # Normalize to 0-1 range if needed
-            
-            # Weighted combination (tune these weights)
-            combined_score = (
-                0.15 * vector_score +
-                0.15 * bm25_score +
-                0.7 * cross_score
-            )
-            
-            final_scores.append((cand['document'], combined_score))
-        
-        # Sort by combined score
-        final_scores.sort(key=lambda x: x[1], reverse=True)
-        
-        return final_scores[:top_k]
+        best = np.argsort(relevance)[::-1][:top_k]
+        return [(candidates[i]['document'], float(relevance[i])) for i in best]
     
-    def retrieve(self, query: str, k: int = 5) -> List[Tuple[Document, float]]:
+    def retrieve(self, query: str, k: int = 5, use_reranker: bool = True) -> List[Tuple[Document, float]]:
         """
         Complete retrieval pipeline:
-        1. Hybrid search to get candidates
-        2. Rerank candidates with cross-encoder
+        1. Hybrid search: 4k candidates from each method, merged with RRF
+        2. Rerank the candidates with the cross-encoder and keep the top k
+        With use_reranker=False, return the top k by RRF score instead
+        (used by the benchmark to measure what the reranker adds).
         """
-        # Step 1: Hybrid search
-        candidates = self.hybrid_search(query, k=k*2)
+        candidates = self.hybrid_search(query, k=k * 4)
         
-        # Step 2: Rerank
-        reranked_results = self.rerank(query, candidates, top_k=k)
+        if not use_reranker:
+            return [(c['document'], c['rrf_score']) for c in candidates[:k]]
         
-        return reranked_results
+        return self.rerank(query, candidates, top_k=k)
 
 # For testing
 if __name__ == "__main__":

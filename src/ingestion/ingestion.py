@@ -1,202 +1,7 @@
-# # ingestion.py
-
-# import os
-# from typing import List
-# from pathlib import Path
-# import logging
-# import torch
-# import tiktoken
-
-# from langchain_community.document_loaders import TextLoader
-# from langchain.text_splitter import RecursiveCharacterTextSplitter
-# from langchain.schema import Document
-# from langchain_community.vectorstores import Chroma
-# from langchain_huggingface import HuggingFaceEmbeddings
-
-
-# logging.basicConfig(level=logging.INFO)
-# logger = logging.getLogger(__name__)
-
-
-# class HealthcareDocumentIngestor:
-
-#     def __init__(self, persist_directory: str = "./chroma_db"):
-
-#         self.persist_directory = persist_directory
-
-#         # Detect GPU automatically
-#         device = "cuda" if torch.cuda.is_available() else "cpu"
-#         logger.info(f"Using device: {device}")
-
-#         self.tokenizer = tiktoken.get_encoding("cl100k_base")
-
-#         logger.info("Loading embedding model...")
-
-#         self.embeddings = HuggingFaceEmbeddings(
-#             model_name="pritamdeka/BioBERT-mnli-snli-scinli-scitail-mednli-stsb",
-#             model_kwargs={"device": device},
-#             encode_kwargs={"normalize_embeddings": True}
-#         )
-
-#         self.text_splitter = RecursiveCharacterTextSplitter(
-#             chunk_size=800,
-#             chunk_overlap=100,
-#             length_function=self.num_tokens_from_string,
-#             separators=["\n## ", "\n### ", "\n#### ", "\n", ". ", "! ", "? ", ", ", " ", ""]
-#         )
-
-#         logger.info("Chunk size: 800 tokens | Overlap: 100 tokens")
-
-
-#     def num_tokens_from_string(self, text: str) -> int:
-
-#         try:
-#             return len(self.tokenizer.encode(text))
-#         except:
-#             return len(text) // 4
-
-
-#     def load_markdown_files(self, directory_path: str) -> List[Document]:
-
-#         logger.info(f"Loading markdown files from {directory_path}")
-
-#         if not os.path.exists(directory_path):
-
-#             logger.warning(f"{directory_path} does not exist, creating it...")
-#             os.makedirs(directory_path, exist_ok=True)
-#             return []
-
-#         documents = []
-
-#         md_files = list(Path(directory_path).glob("*.md"))
-
-#         logger.info(f"Found {len(md_files)} markdown files")
-
-#         for md_file in md_files:
-
-#             try:
-#                 loader = TextLoader(str(md_file), encoding="utf-8")
-#                 docs = loader.load()
-
-#                 for doc in docs:
-#                     doc.metadata["source_file"] = md_file.name
-#                     doc.metadata["source_type"] = "markdown"
-
-#                 documents.extend(docs)
-
-#                 logger.info(f"Loaded: {md_file.name}")
-
-#             except Exception as e:
-
-#                 logger.error(f"Error loading {md_file.name}: {e}")
-
-#         logger.info(f"Total documents loaded: {len(documents)}")
-
-#         return documents
-
-
-#     def chunk_documents(self, documents: List[Document]) -> List[Document]:
-
-#         if not documents:
-
-#             logger.warning("No documents to chunk")
-#             return []
-
-#         logger.info(f"Chunking {len(documents)} documents")
-
-#         chunks = self.text_splitter.split_documents(documents)
-
-#         for i, chunk in enumerate(chunks):
-
-#             chunk.metadata["chunk_id"] = i
-#             chunk.metadata["chunk_size_tokens"] = self.num_tokens_from_string(chunk.page_content)
-
-#         logger.info(f"Created {len(chunks)} chunks")
-
-#         return chunks
-
-
-#     def ingest_documents(self, chunks: List[Document]) -> Chroma:
-
-#         if not chunks:
-
-#             logger.error("No chunks to ingest")
-#             return None
-
-#         logger.info(f"Ingesting {len(chunks)} chunks into ChromaDB")
-
-#         vectorstore = Chroma.from_documents(
-#             documents=chunks,
-#             embedding=self.embeddings,
-#             persist_directory=self.persist_directory
-#         )
-
-#         vectorstore.persist()
-
-#         logger.info(f"Successfully stored embeddings in {self.persist_directory}")
-
-#         return vectorstore
-
-
-#     def process_directory(self, directory_path: str):
-
-#         logger.info("=" * 60)
-#         logger.info("STARTING DOCUMENT INGESTION")
-#         logger.info("=" * 60)
-
-#         documents = self.load_markdown_files(directory_path)
-
-#         if not documents:
-
-#             logger.error("No documents found. Add .md files inside data/raw")
-#             return None
-
-#         chunks = self.chunk_documents(documents)
-
-#         vectorstore = self.ingest_documents(chunks)
-
-#         logger.info("=" * 60)
-#         logger.info("INGESTION COMPLETE")
-#         logger.info("=" * 60)
-
-#         return vectorstore
-
-
-# def main():
-
-#     ingestor = HealthcareDocumentIngestor("./chroma_db")
-
-#     vectorstore = ingestor.process_directory("data/raw")
-
-#     if vectorstore:
-
-#         query = "What is the significance of positive Babinski sign with muscle atrophy?"
-
-#         logger.info(f"\nTesting retrieval with query: {query}")
-
-#         results = vectorstore.similarity_search_with_score(query, k=3)
-
-#         for i, (doc, score) in enumerate(results):
-
-#             logger.info(f"\nResult {i+1} | Score: {score}")
-#             logger.info(f"Source: {doc.metadata.get('source_file')}")
-#             logger.info(doc.page_content[:200])
-
-
-# if __name__ == "__main__":
-#     main()
-
-
-
-
-
-
-
-
-
 
 # ingestion.py
 import os
+import re
 from typing import List
 from langchain_community.document_loaders import TextLoader, DirectoryLoader, PyPDFLoader
 from langchain.text_splitter import RecursiveCharacterTextSplitter
@@ -337,7 +142,7 @@ class HealthcareDocumentIngestor:
             return []
         
         logger.info(f"Chunking {len(documents)} documents")
-        chunks = self.text_splitter.split_documents(documents)
+        chunks = self.remove_duplicate_chunks(self.text_splitter.split_documents(documents))
         
         # Add chunk metadata
         for i, chunk in enumerate(chunks):
@@ -351,6 +156,25 @@ class HealthcareDocumentIngestor:
             logger.info(f"Chunk size - Min: {min(chunk_sizes)}, Max: {max(chunk_sizes)}, Avg: {sum(chunk_sizes)/len(chunk_sizes):.0f}")
         
         return chunks
+    
+    @staticmethod
+    def remove_duplicate_chunks(chunks: List[Document]) -> List[Document]:
+        """Drop chunks whose body text was already seen, even if they come from
+        a different file. Heading lines (starting with #) are ignored, because
+        two copies of the same document can have different headings."""
+        seen = set()
+        unique = []
+        for chunk in chunks:
+            body = re.sub(r"^#.*$", "", chunk.page_content, flags=re.MULTILINE)
+            key = re.sub(r"\s+", " ", body).strip().lower()
+            if key in seen:
+                logger.info(f"  Skipping duplicate chunk from {chunk.metadata.get('source_file', 'unknown')}")
+                continue
+            seen.add(key)
+            unique.append(chunk)
+        if len(unique) < len(chunks):
+            logger.info(f"Removed {len(chunks) - len(unique)} duplicate chunks")
+        return unique
     
     def ingest_documents(self, chunks: List[Document]) -> Chroma:
         """Store chunks in vector database"""

@@ -4,9 +4,10 @@ Run from the project root:
     python -m src.evaluation.benchmark            # all answerable questions, k = 5
     python -m src.evaluation.benchmark --limit 10 # quick check on 10 questions
 
-It asks every answerable question in the evaluation set three ways
-(vector only, BM25 only, and the full pipeline: hybrid search + cross-encoder
-rerank) and reports how often the correct passage comes back.
+It asks every answerable question in the evaluation set four ways
+(vector only, BM25 only, hybrid search merged with RRF, and the full pipeline:
+hybrid search + cross-encoder rerank) and reports how often the correct
+passage comes back.
 
 Writes:
     eval_results/benchmark_summary.json   (committed, quoted in the README)
@@ -96,6 +97,10 @@ def search_bm25(retriever, question, k):
     return [retriever.chunks[i]["text"] for i in top]
 
 
+def search_hybrid(retriever, question, k):
+    return [doc.page_content for doc, _ in retriever.retrieve(question, k=k, use_reranker=False)]
+
+
 def search_full(retriever, question, k):
     return [doc.page_content for doc, _ in retriever.retrieve(question, k=k)]
 
@@ -103,6 +108,7 @@ def search_full(retriever, question, k):
 MODES = {
     "Vector only": search_vector,
     "BM25 only": search_bm25,
+    "Hybrid (RRF, no rerank)": search_hybrid,
     "Hybrid + rerank (current app)": search_full,
 }
 

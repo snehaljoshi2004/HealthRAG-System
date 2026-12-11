@@ -9,7 +9,9 @@ A Retrieval-Augmented Generation (RAG) system for medical documents. Ask a medic
 - **Cited Answers**: an LLM answers from the top 5 passages only and cites them as [1], [2]; if the passages don't contain the answer, it says so
 - **Local or Cloud LLM**: any OpenAI-compatible API, chosen with three settings (Ollama by default; Groq, OpenAI and others also work)
 - **Hybrid Search**: BM25 keyword search + semantic vector search (BioBERT embeddings)
-- **Cross-Encoder Reranking**: candidates are rescored with `ms-marco-MiniLM-L-6-v2`; the final score is a weighted mix (70% cross-encoder, 15% BM25, 15% vector)
+- **Rank Fusion**: vector and BM25 candidates are merged with Reciprocal Rank Fusion (RRF), which uses positions, not raw scores
+- **Cross-Encoder Reranking**: candidates are rescored with `ms-marco-MiniLM-L-6-v2` and ordered by its relevance score (0 to 1)
+- **Duplicate Removal**: ingestion skips chunks whose text is already in the index
 - **Document Upload**: PDF, Markdown and TXT files (HTML is accepted but read as plain text)
 - **Source Citations**: every result shows the document it came from
 - **Retrieval Evaluation Page**: checks whether the expected passage is retrieved for questions from the evaluation set
@@ -25,7 +27,7 @@ A Retrieval-Augmented Generation (RAG) system for medical documents. Ask a medic
 - **Answer generator** (`src/generation/generator.py`): numbers the retrieved passages, asks the LLM to answer only from them with citations, and checks which passages were cited. If the LLM is unreachable, the app still shows the passages.
 - **Command-line tool** (`src/generation/ask.py`): ask a question from the terminal.
 - **Web app** (`src/web/app.py`, `web/`): a Flask interface to ask questions, upload new documents, and view evaluation results.
-- **Benchmark** (`src/evaluation/benchmark.py`): asks 80 labelled questions three ways (vector only, BM25 only, full pipeline) and reports Hit@1, Hit@5, MRR and speed.
+- **Benchmark** (`src/evaluation/benchmark.py`): asks 80 labelled questions four ways (vector only, BM25 only, hybrid with RRF, full pipeline with reranker) and reports Hit@1, Hit@5, MRR and speed.
 
 ## Architecture
 
@@ -42,9 +44,9 @@ flowchart LR
         Q --> K[BM25 search]
         D --> V
         E --> K
-        V --> M[Merge candidates]
+        V --> M[Merge with RRF]
         K --> M
-        M --> R[Cross-encoder rerank<br/>70% cross-encoder<br/>15% BM25, 15% vector]
+        M --> R[Cross-encoder rerank<br/>relevance 0 to 1]
         R --> O[Top k passages<br/>with sources]
         O --> L[LLM: Ollama or API<br/>answers from top 5 only]
         L --> A[Answer with citations<br/>1, 2 ...]
@@ -104,14 +106,17 @@ Retrieval benchmark on the 80 evaluation questions whose source passage is in `d
 
 | Mode | Hit@1 | Hit@5 | MRR@5 | Avg time per query |
 |---|---|---|---|---|
-| Vector only (BioBERT) | 39% | 48% | 0.42 | 10 ms |
-| BM25 only | 48% | 66% | 0.55 | 1 ms |
-| **Hybrid + cross-encoder rerank (the app)** | **76%** | **82%** | **0.78** | 132 ms |
+| Vector only (BioBERT) | 39% | 48% | 0.42 | 9 ms |
+| BM25 only | 48% | 65% | 0.54 | 1 ms |
+| Hybrid, merged with RRF (no reranker) | 39% | 49% | 0.42 | 11 ms |
+| **Hybrid + cross-encoder rerank (the app)** | **78%** | **82%** | **0.79** | 129 ms |
 
 - **Hit@k**: the correct passage is in the top k results.
 - **MRR@5**: the average of 1 / rank of the first correct passage (0 if it is not in the top 5). 1.0 would mean always first.
 
-Neither search method is strong alone. Combining them and reranking with the cross-encoder lifts Hit@1 from 48% to 76%, at the cost of about 130 ms per query on GPU.
+**What this shows:**
+- Neither search method is strong alone, and merging them with RRF does not help by itself: RRF rewards chunks found by both searches, and because vector search is weak, loosely related passages that both searches return can push BM25's best match down.
+- The cross-encoder reranker is what makes hybrid search work. It reads each candidate together with the question and lifts Hit@1 from 39% (RRF alone) and 48% (best single method) to 78%, at the cost of about 120 ms per query on GPU.
 
 ---
 
@@ -120,7 +125,6 @@ Neither search method is strong alone. Combining them and reranking with the cro
 - **Answer quality is not measured yet.** The benchmark measures retrieval only. Next: check how often answers stick to the cited passages (faithfulness) and how often they are correct.
 - **Easy test setting.** The documents in `data/raw` were built from the same dataset's passages, so every answer is guaranteed to be in the collection. Real-world documents would be harder. Next: test on full-text source documents.
 - **Weak vector search.** Vector search alone finds the right passage in the top 5 only 48% of the time. The BioBERT model used was trained for sentence similarity, not search. Next: try a retrieval-trained embedding model.
-- **Score fusion.** The weighted combination of scores has a known flaw (keyword-only matches get full semantic credit). Next: replace it with Reciprocal Rank Fusion and re-run the benchmark.
 - **Not deployed.** It runs locally only. Next: Docker setup and a hosted demo.
 - **Generated files are not in the repo.** `chroma_db/` and `bm25_index.pkl` are built locally by the setup steps below.
 
