@@ -1,0 +1,13 @@
+# Extra packages for development: tests and the dataset script.
+# Install with: pip install -r requirements/requirements-dev.txt
+# (this also installs everything in requirements.txt)
+-r requirements.txt
+
+pytest==8.4.2
+
+# Only for scripts/dataset.py (downloading the evaluation dataset)
+datasets==2.19.1
+pandas==2.3.3
+# datasets needs pyarrow; newer pyarrow versions require NumPy 2, which would
+# break the app (NumPy is pinned to 1.26.4 above)
+pyarrow==21.0.0

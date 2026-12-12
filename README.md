@@ -161,7 +161,7 @@ Retrieval benchmark on the 80 evaluation questions whose source passage is in `d
 # Installation
 
 ## Prerequisites
-- Python 3.9+
+- Python 3.9 to 3.11 (all versions are pinned in `requirements/requirements.txt`)
 - pip
 - Git
 - Optional: an NVIDIA GPU with CUDA for faster embeddings (CPU works)
@@ -184,7 +184,11 @@ venv\Scripts\activate
 python3 -m venv venv
 source venv/bin/activate
 
-# 3. Install dependencies
+# 3. Install PyTorch first (pick ONE line), then the rest
+#    NVIDIA GPU:
+pip install torch==2.6.0 --index-url https://download.pytorch.org/whl/cu124
+#    CPU only:
+pip install torch==2.6.0 --index-url https://download.pytorch.org/whl/cpu
 pip install -r requirements/requirements.txt
 
 # 4. Build the vector database from the documents in data/raw
@@ -241,7 +245,7 @@ http://localhost:5000
 
 ## Run the tests
 ```bash
-pip install pytest
+pip install -r requirements/requirements-dev.txt
 python -m pytest
 ```
 

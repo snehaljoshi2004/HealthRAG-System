@@ -1,48 +1,43 @@
-# Core frameworks
-langchain==0.3.25
-langchain-community==0.3.25
+# HealthRAG app dependencies, pinned to versions tested together.
+# Tested on Windows (Python 3.9) and Linux (Python 3.9 and 3.11) on 2026-12-12:
+# all tests pass and the app runs. Upgrade on purpose: change a version, then run
+# the tests, the benchmark and the probe before committing.
+#
+# Install PyTorch FIRST, so you get the right build for your machine:
+#   NVIDIA GPU: pip install torch==2.6.0 --index-url https://download.pytorch.org/whl/cu124
+#   CPU only:   pip install torch==2.6.0 --index-url https://download.pytorch.org/whl/cpu
+# Then: pip install -r requirements/requirements.txt
 
-# Vector stores
-chromadb==0.6.3
+# PyTorch 2.6+ is required: transformers refuses to load .bin model files on
+# older versions (security fix for CVE-2025-32434)
+torch==2.6.0
 
-# Embeddings (GPU enabled)
-sentence-transformers==3.4.1
-torch==2.5.1
-torchvision==0.20.1
-torchaudio==2.5.1
-accelerate==1.5.1
+# Embeddings and reranking
+sentence-transformers==5.1.2
+transformers==4.57.6
+huggingface-hub==0.35.3
+tokenizers==0.22.2
 
-# Document loaders
-pypdf==5.3.0
-markdown==3.7
-beautifulsoup4==4.13.3
-requests==2.32.3
-python-dotenv==1.0.1
+# LangChain (loaders, text splitter, ChromaDB and embedding wrappers)
+langchain==0.3.28
+langchain-core==0.3.83
+langchain-community==0.3.31
+langchain-huggingface==0.3.1
+langchain-text-splitters==0.3.11
 
-# Text processing
-tiktoken==0.9.0
-
-# Phase 2: Hybrid search
+# Vector store and keyword search
+chromadb==1.5.9
 rank-bm25==0.2.2
+numpy==1.26.4
 
+# Documents: PDF uploads and token counting for chunking
+pypdf==6.21.4
+tiktoken==0.14.0
 
-# Phase 3: Evaluation
-ragas
-datasets==3.3.2
-pandas==2.2.3
-pytest==8.3.5
-pyyaml==6.0.2
-
-# Utilities
-tqdm==4.67.1
-loguru==0.7.3
-pydantic==2.10.6
-
-
-Flask==2.3.3
-Werkzeug==2.3.7
-Jinja2==3.1.2
-markdown
-
-# Answer generation (any OpenAI-compatible API: Ollama, Groq, OpenAI)
+# Answer generation (any OpenAI-compatible API: Ollama, Groq, OpenAI) and .env settings
 openai==2.48.0
+python-dotenv==1.1.1
+
+# Web app
+flask==3.1.2
+werkzeug==3.1.3
