@@ -13,17 +13,6 @@
 
 {% block content %}
 
-{% if session.get('last_upload') %}
-<div class="alert alert-success alert-dismissible fade show mb-4" role="alert">
-    <i class="fas fa-circle-check me-2"></i>
-    <strong>Upload complete.</strong>
-    {{ session.last_upload.count }} file(s) processed successfully.
-    <form action="/clear_uploads" method="post" class="d-inline ms-2">
-        <button type="submit" class="btn btn-sm btn-outline-success">Dismiss</button>
-    </form>
-    <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
-</div>
-{% endif %}
 
 <div class="row g-4">
 
@@ -80,7 +69,7 @@
             <div class="col-12">
                 <div class="stat-card">
                     <div class="stat-icon blue"><i class="fas fa-file-medical"></i></div>
-                    <div class="stat-value">{{ session.get('last_upload', {}).get('count', 0) }}</div>
+                    <div class="stat-value">{{ uploaded_count }}</div>
                     <div class="stat-label">Uploaded Files</div>
                 </div>
             </div>

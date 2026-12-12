@@ -1,5 +1,5 @@
 # app.py
-from flask import Flask, render_template, request, jsonify, redirect, url_for, flash, session
+from flask import Flask, render_template, request, jsonify, redirect, url_for, flash
 from src.retrieval.retriever import HybridRetriever
 from src.ingestion.ingestion import HealthcareDocumentIngestor
 from src.generation.generator import AnswerGenerator, answer_question
@@ -45,7 +45,9 @@ def allowed_file(filename):
 
 @app.route('/')
 def index():
-    return render_template('index.html')
+    # Documents uploaded through the app (kept in data/uploads)
+    uploaded_count = len(os.listdir(app.config['UPLOAD_FOLDER']))
+    return render_template('index.html', uploaded_count=uploaded_count)
 
 @app.route('/upload', methods=['GET', 'POST'])
 def upload():
@@ -55,14 +57,15 @@ def upload():
             flash('No files selected', 'error')
             return redirect(request.url)
         
-        files = request.files.getlist('files[]')
-        all_chunks = []
-        processed = 0
+        files = [f for f in request.files.getlist('files[]') if f and f.filename]
+        if not files:
+            flash('No files selected', 'error')
+            return redirect(url_for('upload'))
         
+        # One message per file, so the user can see exactly what happened to each
         for file in files:
-            if not (file and allowed_file(file.filename)):
-                if file and file.filename:
-                    flash(f'Skipped {file.filename}: only PDF, Markdown, TXT and HTML files are supported', 'warning')
+            if not allowed_file(file.filename):
+                flash(f'Skipped {file.filename}: only PDF, Markdown, TXT and HTML files are supported', 'warning')
                 continue
             
             filename = secure_filename(file.filename)
@@ -85,29 +88,16 @@ def upload():
                 flash(f'No text found in {filename} (it is empty, or a scanned PDF without a text layer)', 'warning')
                 continue
             
-            all_chunks.extend(ingestor.chunk_documents(documents))
-            processed += 1
-        
-        if all_chunks:
             # Add to ChromaDB and rebuild BM25, so both searches find the new chunks
-            added = retriever.add_documents(all_chunks)
-            
-            # Store info in session
-            session['last_upload'] = {
-                'count': processed,
-                'chunks': added
-            }
-            
+            chunks = ingestor.chunk_documents(documents)
+            added = retriever.add_documents(chunks)
             if added:
-                skipped = len(all_chunks) - added
-                note = f' ({skipped} already in the index were skipped)' if skipped else ''
-                flash(f'✅ Successfully processed {processed} files into {added} new chunks{note}!', 'success')
+                flash(f'Added {filename} ({added} new chunk{"s" if added != 1 else ""})', 'success')
             else:
-                flash('These documents are already in the index, nothing new was added', 'info')
-        elif not files or not any(f.filename for f in files):
-            flash('No files selected', 'error')
+                flash(f'{filename} is already in the index, nothing new was added', 'info')
         
-        return redirect(url_for('index'))
+        # Back to the upload page, where the messages are shown
+        return redirect(url_for('upload'))
     
     return render_template('upload.html')
 
@@ -183,12 +173,6 @@ def file_too_large(error):
     flash(f'Upload too large: the limit is {limit_mb} MB per upload', 'error')
     return redirect(url_for('upload'))
 
-@app.route('/clear_uploads', methods=['POST'])
-def clear_uploads():
-    """Clear uploaded documents from session"""
-    session.pop('last_upload', None)
-    flash('Upload history cleared', 'info')
-    return redirect(url_for('index'))
 
 if __name__ == '__main__':
     # Debug mode is off by default: its interactive debugger lets anyone who can reach

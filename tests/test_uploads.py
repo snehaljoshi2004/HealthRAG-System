@@ -56,3 +56,25 @@ def test_reingestion_without_uploads_folder(tmp_path):
     (raw / "base.md").write_text("Base document", encoding="utf-8")
     docs = ingestor().collect_documents(str(raw), str(tmp_path / "does-not-exist"))
     assert [d.metadata["source_file"] for d in docs] == ["base.md"]
+
+
+# ---------- HTML uploads ----------
+
+def test_html_tags_are_removed(tmp_path):
+    path = tmp_path / "page.html"
+    path.write_text("<html><body><h1>Prenzolite toxicity</h1><p>It causes <b>blue</b> hiccups.</p></body></html>",
+                    encoding="utf-8")
+    assert ingestor().load_file(str(path))[0].page_content == "Prenzolite toxicity\nIt causes blue hiccups."
+
+
+def test_html_scripts_styles_and_head_are_skipped(tmp_path):
+    path = tmp_path / "page.html"
+    path.write_text("<html><head><title>T</title><style>p {color: red}</style></head>"
+                    "<body><script>alert('x')</script><p>Visible text</p></body></html>", encoding="utf-8")
+    assert ingestor().load_file(str(path))[0].page_content == "Visible text"
+
+
+def test_html_with_no_visible_text_gives_no_documents(tmp_path):
+    path = tmp_path / "page.html"
+    path.write_text("<html><head><script>x()</script></head><body></body></html>", encoding="utf-8")
+    assert ingestor().load_file(str(path)) == []

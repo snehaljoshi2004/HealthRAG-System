@@ -168,34 +168,15 @@ document.addEventListener('DOMContentLoaded', function() {
     }
 
     uploadForm.addEventListener('submit', function(e) {
-        e.preventDefault();
-        if (!fileInput.files.length) { alert('Please select files to upload.'); return; }
+        if (!fileInput.files.length) { e.preventDefault(); alert('Please select files to upload.'); return; }
 
+        // Let the browser submit the form normally: the server replies with the
+        // upload page and one message per file. Meanwhile, show that it's working.
         progressContainer.style.display = 'block';
+        uploadProgress.style.width = '100%';
+        progressStatus.textContent = 'Processing… large files can take a minute. Please keep this page open.';
         uploadBtn.disabled = true;
         uploadBtn.innerHTML = '<i class="fas fa-circle-notch fa-spin me-2"></i>Processing…';
-
-        let pct = 0;
-        const labels = ['Uploading files…', 'Extracting text…', 'Generating embeddings…', 'Finalising…'];
-        const interval = setInterval(() => {
-            pct = Math.min(pct + 2, 90);
-            uploadProgress.style.width = pct + '%';
-            progressStatus.textContent = labels[Math.floor(pct / 25)];
-        }, 200);
-
-        fetch('/upload', { method: 'POST', body: new FormData(uploadForm) })
-            .then(() => {
-                clearInterval(interval);
-                uploadProgress.style.width = '100%';
-                progressStatus.textContent = 'Complete! Redirecting…';
-                window.location.href = '/';
-            })
-            .catch(() => {
-                clearInterval(interval);
-                progressStatus.textContent = 'An error occurred. Please try again.';
-                uploadBtn.disabled = false;
-                uploadBtn.innerHTML = '<i class="fas fa-cloud-arrow-up me-2"></i>Upload & Process';
-            });
     });
 });
 </script>

@@ -2,6 +2,7 @@
 # ingestion.py
 import os
 import re
+from html.parser import HTMLParser
 from typing import List
 from langchain_community.document_loaders import TextLoader, DirectoryLoader, PyPDFLoader
 from langchain.text_splitter import RecursiveCharacterTextSplitter
@@ -69,9 +70,39 @@ class HealthcareDocumentIngestor:
             except UnicodeDecodeError:
                 continue
     
+    @staticmethod
+    def html_to_text(html: str) -> str:
+        """Visible text of an HTML page: tags are removed, the contents of
+        <script>, <style> and <head> are skipped, and block elements such as
+        headings, paragraphs and list items start on a new line."""
+        class TextExtractor(HTMLParser):
+            SKIP = {'script', 'style', 'head', 'noscript'}
+            BLOCK = {'p', 'div', 'br', 'li', 'tr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'section', 'article', 'table'}
+            def __init__(self):
+                super().__init__()
+                self.parts, self.skipping = [], 0
+            def handle_starttag(self, tag, attrs):
+                if tag in self.SKIP:
+                    self.skipping += 1
+                elif tag in self.BLOCK:
+                    self.parts.append('\n')
+            def handle_endtag(self, tag):
+                if tag in self.SKIP and self.skipping:
+                    self.skipping -= 1
+                elif tag in self.BLOCK:
+                    self.parts.append('\n')
+            def handle_data(self, data):
+                if not self.skipping:
+                    self.parts.append(data)
+        parser = TextExtractor()
+        parser.feed(html)
+        text = ''.join(parser.parts)
+        lines = (re.sub(r'[ \t]+', ' ', line).strip() for line in text.splitlines())
+        return '\n'.join(line for line in lines if line)
+    
     def load_file(self, file_path: str, display_name: str = None, uploaded: bool = False) -> List[Document]:
         """
-        Load one PDF, Markdown, text or HTML file (HTML is read as plain text).
+        Load one PDF, Markdown, text or HTML file (HTML is converted to its visible text).
         display_name is the name shown as the source (uploads are stored with a
         prefix to keep names unique). Returns no documents if the file has no text,
         e.g. an empty file or a scanned PDF without a text layer.
@@ -80,7 +111,10 @@ class HealthcareDocumentIngestor:
         if extension == '.pdf':
             documents = PyPDFLoader(file_path).load()
             source_type = 'pdf'
-        elif extension in ('.md', '.txt', '.html'):
+        elif extension == '.html':
+            documents = [Document(page_content=self.html_to_text(self.read_text_file(file_path)))]
+            source_type = 'html'
+        elif extension in ('.md', '.txt'):
             documents = [Document(page_content=self.read_text_file(file_path))]
             source_type = 'markdown' if extension == '.md' else 'text'
         else:
