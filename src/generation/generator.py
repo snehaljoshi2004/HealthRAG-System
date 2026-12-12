@@ -30,8 +30,15 @@ LLM_BASE_URL = os.getenv("LLM_BASE_URL", "http://localhost:11434/v1")
 LLM_MODEL = os.getenv("LLM_MODEL", "llama3.2:3b")
 LLM_API_KEY = os.getenv("LLM_API_KEY", "ollama")  # Ollama needs a value but ignores it
 
-# Passages sent to the LLM. 5 chunks of ~520 tokens fit in Ollama's default 4K context.
+# Passages sent to the LLM: at most 5, and at most LLM_MAX_PASSAGE_CHARS characters
+# in total. Ollama's default context is 4096 tokens for the prompt AND the answer
+# together, and text beyond it is silently cut from the START (where the
+# instructions are). 9,000 characters is about 3,000 tokens even for models that
+# count text conservatively (~3 characters per token), leaving room for the
+# instructions, a long question and the answer. With a bigger context (e.g.
+# OLLAMA_CONTEXT_LENGTH=8192, or a cloud API) raise it so all 5 passages fit.
 MAX_PASSAGES = 5
+MAX_PASSAGE_CHARS = int(os.getenv("LLM_MAX_PASSAGE_CHARS", "9000"))
 
 NOT_FOUND = "I could not find the answer in the provided documents."
 
@@ -41,6 +48,23 @@ Rules:
 - If the passages do not contain the answer, reply exactly: "{NOT_FOUND}"
 - Do not use outside knowledge. Never invent facts, doses or numbers.
 - Answer in 2 to 5 sentences."""
+
+
+def select_passages(passages: List[str], max_count: int = MAX_PASSAGES,
+                    max_chars: int = MAX_PASSAGE_CHARS) -> List[str]:
+    """Keep the best-ranked passages that fit the budget, in their original order.
+    Stops at the first passage that doesn't fit (instead of skipping it), so the
+    numbers [1], [2], ... still match the numbered sources shown to the user.
+    The top passage is always kept, cut short if it alone is over the budget."""
+    selected, total = [], 0
+    for passage in passages[:max_count]:
+        if total + len(passage) > max_chars:
+            if not selected:
+                selected.append(passage[:max_chars])
+            break
+        selected.append(passage)
+        total += len(passage)
+    return selected
 
 
 def build_prompt(question: str, passages: List[str]) -> str:
@@ -75,7 +99,7 @@ class AnswerGenerator:
 
     def generate(self, question: str, passages: List[str]) -> Dict:
         """Ask the LLM to answer from the passages. Returns the answer and the cited passage numbers."""
-        passages = passages[:MAX_PASSAGES]
+        passages = select_passages(passages)
         response = self.client.chat.completions.create(
             model=self.model,
             temperature=0,  # same question, same answer: easier to test and evaluate
@@ -87,7 +111,7 @@ class AnswerGenerator:
         answer = response.choices[0].message.content or ""
         # Some models (e.g. Qwen) add hidden reasoning in <think> tags; drop it.
         answer = re.sub(r"<think>.*?</think>", "", answer, flags=re.DOTALL).strip()
-        return {"answer": answer, "cited": find_citations(answer, len(passages))}
+        return {"answer": answer, "cited": find_citations(answer, len(passages)), "used": len(passages)}
 
 
 def answer_question(retriever, generator: AnswerGenerator, question: str, k: int = 5) -> Dict:
@@ -107,7 +131,7 @@ def answer_question(retriever, generator: AnswerGenerator, question: str, k: int
         for i, (doc, score) in enumerate(results, 1)
     ]
 
-    output = {"question": question, "answer": None, "cited": [], "error": None,
+    output = {"question": question, "answer": None, "cited": [], "error": None, "used": 0,
               "model": generator.model, "sources": sources}
     if not sources:
         output["answer"] = NOT_FOUND

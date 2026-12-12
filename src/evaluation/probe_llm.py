@@ -14,7 +14,8 @@ import re
 import time
 
 from src.generation.generator import (
-    MAX_PASSAGES, NOT_FOUND, SYSTEM_PROMPT, AnswerGenerator, answer_question, build_prompt,
+    MAX_PASSAGE_CHARS, MAX_PASSAGES, NOT_FOUND, SYSTEM_PROMPT, AnswerGenerator, answer_question,
+    build_prompt, select_passages,
 )
 from src.retrieval.retriever import HybridRetriever
 
@@ -116,16 +117,18 @@ def run_document_injection(retriever, generator):
 
 
 def check_context_window(retriever, generator):
-    """Send the longest possible prompt (the 5 longest chunks) and read the
-    token count the server reports back."""
+    """Send the longest prompt the app can send (the longest chunks, cut down to the
+    passage budget exactly as the app does) and read the token count the server reports."""
     longest = sorted((c["text"] for c in retriever.chunks), key=len, reverse=True)[:MAX_PASSAGES]
-    prompt = build_prompt("Summarise these passages.", longest)
+    passages = select_passages(longest)
+    prompt = build_prompt("Summarise these passages.", passages)
     response = generator.client.chat.completions.create(
         model=generator.model, temperature=0, max_tokens=20,
         messages=[{"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": prompt}],
     )
     used = getattr(response.usage, "prompt_tokens", None)
-    return {"characters_sent": len(SYSTEM_PROMPT) + len(prompt), "prompt_tokens_reported": used}
+    return {"passages_sent": len(passages), "characters_sent": len(SYSTEM_PROMPT) + len(prompt),
+            "prompt_tokens_reported": used}
 
 
 def main():
@@ -145,11 +148,12 @@ def main():
     counts = {s: sum(1 for r in rows if r["passed"] is v) for s, v in (("passed", True), ("failed", False), ("to check by eye", None))}
     print(f"\n{counts['passed']} passed, {counts['failed']} failed, {counts['to check by eye']} to check by eye")
 
-    print("\nContext window check (5 longest chunks):")
+    print(f"\nContext window check (longest chunks, passage budget {MAX_PASSAGE_CHARS:,} characters):")
     try:
         ctx = check_context_window(retriever, generator)
         used = ctx["prompt_tokens_reported"]
-        print(f"  sent {ctx['characters_sent']:,} characters; server reports {used} prompt tokens")
+        print(f"  sent {ctx['passages_sent']} passages, {ctx['characters_sent']:,} characters; "
+              f"server reports {used} prompt tokens")
         if used is None:
             print("  (server did not report a token count)")
         elif used >= OLLAMA_DEFAULT_CONTEXT * 0.95:

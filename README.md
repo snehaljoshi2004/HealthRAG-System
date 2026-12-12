@@ -168,6 +168,8 @@ python -m src.ingestion.ingestion
 # 5. Set up the LLM (pick one)
 #    Local: install Ollama from https://ollama.com, then:
 ollama pull llama3.2:3b
+#    Optional: raise Ollama's context length to 8192 (Ollama app > Settings), then set
+#    LLM_MAX_PASSAGE_CHARS=20000 in .env so all 5 passages are always sent
 #    Cloud: copy .env.example to .env and fill in the Groq lines
 
 # 6. Run the application
