@@ -79,7 +79,7 @@ def test_annotated_row_and_summary():
     assert "FERRITIN: result 7.20 ng/mL; reference range 20 - 110; LOW (below the range)" in text
     assert "Some other text" in text
     s = summary(results, "report.pdf")
-    outside = s.split("Results outside the reference range:")[1].split("\n")[0]
+    outside = s.split("Results outside the reference range:")[1].split("Results within")[0]
     assert "FERRITIN" in outside and "IRON" in outside and "TSH" not in outside
 
 

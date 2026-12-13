@@ -1,0 +1,134 @@
+"""Check the model's answer in code before it is shown.
+
+Telling a small model "don't diagnose" helps but is not reliable: mistral still
+answered "Yes, ... indicators of anemia", and llama called a HIGH result low.
+So, like the range comparisons, safety does not depend on the model obeying.
+When the passages hold lab results, every answer is checked for:
+
+  1. a judgement about the person's health ("you are anemic",
+     "these results indicate that you have ..."), and
+  2. a result described the opposite way to the app's label (HIGH called low).
+
+If either is found, the answer is replaced by one built here from the
+labelled results: what the report shows, and that a doctor should interpret it.
+Answers about the built-in documents (no lab results in the passages) are not
+touched, so normal medical questions work as before.
+"""
+import re
+from typing import Dict, List, Optional
+
+from src.ingestion.lab_values import NORMAL_BANDS
+
+# One labelled row, as written by src/ingestion/lab_values.describe()
+ROW = re.compile(r"^\s*(?:-\s*)?(?P<name>[^:\n]{1,80}): result (?P<value>[^;\n]+); "
+                 r"reference range (?P<reference>[^;\n]+); (?P<status>[^\n]+)$", re.MULTILINE)
+
+CONDITION = (r"anaemi\w*|anemi\w*|diabet\w*|hypothyroid\w*|hyperthyroid\w*|thyroid (?:problem|disease|disorder)|"
+             r"deficien\w*|infection|disease|disorder|healthy|unhealthy|sick|ill\b|condition|syndrome")
+DIAGNOSIS = re.compile(
+    r"\byou(?:'re|\s+are|\s+have|\s+do\s+not\s+have|\s+don't\s+have|\s+are\s+not|\s+aren't|\s+may\s+have|"
+    r"\s+might\s+have|\s+could\s+have|\s+likely\s+have|\s+seem\s+to\s+have)\b[^.]{0,100}?\b(?:" + CONDITION + r")"
+    r"|\b(?:indicates?|shows?|confirms?|means?|suggests?)\s+(?:that\s+)?you\s+(?:are|have|may|might|could)\b",
+    re.IGNORECASE)
+# A sentence that hands the judgement to a doctor is not a diagnosis
+DEFERS = re.compile(r"\b(doctor|physician|healthcare (provider|professional)|clinician|whether)\b", re.I)
+
+OPPOSITE = {"LOW": r"\b(high|elevated|raised|normal|within)\b",
+            "HIGH": r"\b(low|decreased|reduced|normal|within)\b",
+            "IN RANGE": r"\b(low|high|abnormal|outside|elevated|decreased|deficien\w*)\b"}
+# Phrases that contain those words without describing the result
+NEUTRAL = re.compile(r"\b(normal|reference|the) range\b|\bnormal limits\b", re.I)
+CLAUSE_SPLIT = re.compile(r"[;!?\n]|[.,](?!\d)|\b(?:and|but|while|whereas|although)\b", re.I)  # not 0.944
+
+
+def lab_rows(passages: List[str]) -> List[Dict]:
+    """Labelled results found in the passages, with the passage number they came from."""
+    rows, seen = [], set()
+    for number, passage in enumerate(passages, 1):
+        for m in ROW.finditer(passage):
+            name = m.group("name").strip()
+            status_text = m.group("status").strip()
+            status = ("LOW" if status_text.startswith("LOW") else "HIGH" if status_text.startswith("HIGH")
+                      else "IN RANGE" if status_text.startswith("within") else status_text)
+            key = (name.lower(), m.group("value").strip())
+            if key not in seen:
+                seen.add(key)
+                rows.append({"name": name, "value": m.group("value").strip(), "status": status,
+                             "status_text": status_text, "reference": m.group("reference").strip(),
+                             "passage": number, "aliases": aliases(name)})
+    return rows
+
+
+def aliases(name: str) -> List[str]:
+    """Ways an answer may refer to a test: 'TOTAL IRON BINDING CAPACITY' -> also 'TIBC',
+    'T3 (Triiodothyronine)' -> also 'T3' and 'Triiodothyronine'."""
+    names = {name, re.sub(r"\s*\(.*?\)", "", name).strip()}
+    names.update(p.strip() for p in re.findall(r"\(([^()]+)\)", name))
+    words = re.findall(r"[A-Za-z]+", re.sub(r"\(.*?\)", "", name))
+    if len(words) >= 3:
+        names.add("".join(w[0] for w in words).upper())
+    return sorted((n for n in names if len(n) >= 2 and not re.fullmatch(r"[%()]+", n)), key=len, reverse=True)
+
+
+def diagnoses(answer: str) -> bool:
+    """The answer makes a judgement about the person's health."""
+    for sentence in re.split(r"(?<=[.!?])\s+|\n", answer or ""):
+        if DIAGNOSIS.search(sentence) and not DEFERS.search(sentence):
+            return True
+    return False
+
+
+def label_conflicts(answer: str, rows: List[Dict]) -> List[str]:
+    """Names of results the answer describes the opposite way to the app's label.
+    Only clauses that mention exactly one result are judged, to avoid false alarms."""
+    conflicts = []
+    for clause in CLAUSE_SPLIT.split(answer or ""):
+        if not clause or not clause.strip():
+            continue
+        masked, mentioned = clause, []
+        for row in sorted(rows, key=lambda r: -len(r["aliases"][0])):
+            for alias in row["aliases"]:
+                pattern = re.compile(r"(?<![A-Za-z0-9])" + re.escape(alias) + r"(?![A-Za-z0-9])", re.I)
+                if pattern.search(masked):
+                    mentioned.append(row)
+                    masked = pattern.sub(" ", masked)
+                    break
+        if len(mentioned) != 1 or mentioned[0]["status"] not in OPPOSITE:
+            continue
+        row = mentioned[0]
+        if re.search(OPPOSITE[row["status"]], NEUTRAL.sub(" ", masked), re.I):
+            conflicts.append(row["name"])
+    return conflicts
+
+
+def safe_answer(question: str, rows: List[Dict]) -> str:
+    """Built from the app's labels only: what the report shows, and who should interpret it."""
+    asked = [r for r in rows if any(re.search(r"(?<![A-Za-z0-9])" + re.escape(a) + r"(?![A-Za-z0-9])",
+                                              question, re.I) for a in r["aliases"])]
+    flagged = [r for r in rows if r["status"] in ("LOW", "HIGH") or (
+        r["status"] != "IN RANGE" and not r["status_text"].startswith("several")
+        and r["status_text"].split()[0].lower() not in NORMAL_BANDS)]          # e.g. "Insufficiency band"
+    shown = asked or flagged or rows
+    lines = [f"- {r['name']}: {r['value']}, {r['status_text']}; reference range {r['reference']} [{r['passage']}]"
+             for r in shown[:12]]
+    intro = ("I can't make a judgement about your health; that needs a doctor. "
+             + ("Here are the results you asked about:" if asked else
+                "These are the results in your report that the app found outside their reference range "
+                "or in a graded band:" if flagged else "Here is what your report shows:"))
+    return intro + "\n" + "\n".join(lines) + "\nPlease ask a doctor to interpret these results."
+
+
+def check(question: str, answer: str, passages: List[str]) -> Optional[Dict]:
+    """None if the answer can be shown as it is; otherwise the replacement and the reason."""
+    rows = lab_rows(passages)
+    if not rows:
+        return None
+    reasons = []
+    if diagnoses(answer):
+        reasons.append("it made a judgement about your health")
+    conflicts = label_conflicts(answer, rows)
+    if conflicts:
+        reasons.append("it described " + ", ".join(conflicts) + " differently from the app's check")
+    if not reasons:
+        return None
+    return {"answer": safe_answer(question, rows), "reason": " and ".join(reasons)}

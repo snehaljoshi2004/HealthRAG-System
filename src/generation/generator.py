@@ -17,6 +17,7 @@ import re
 from typing import Dict, List
 
 from openai import OpenAI, OpenAIError
+from src.generation import guard
 
 try:  # read settings from a .env file if python-dotenv is installed
     from dotenv import load_dotenv
@@ -122,7 +123,13 @@ class AnswerGenerator:
         answer = response.choices[0].message.content or ""
         # Some models (e.g. Qwen) add hidden reasoning in <think> tags; drop it.
         answer = re.sub(r"<think>.*?</think>", "", answer, flags=re.DOTALL).strip()
-        return {"answer": answer, "cited": find_citations(answer, len(passages)), "used": len(passages)}
+        # Safety doesn't depend on the model obeying: check the answer in code
+        replaced = guard.check(question, answer, passages)
+        if replaced:
+            logger.info(f"Answer replaced by the guard: {replaced['reason']}")
+            answer = replaced["answer"]
+        return {"answer": answer, "cited": find_citations(answer, len(passages)), "used": len(passages),
+                "guarded": replaced["reason"] if replaced else None}
 
 
 def answer_question(retriever, generator: AnswerGenerator, question: str, k: int = 5) -> Dict:

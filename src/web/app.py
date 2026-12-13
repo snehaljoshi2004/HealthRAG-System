@@ -193,6 +193,7 @@ def query():
                          question=question, 
                          answer=result['answer'],
                          answer_error=result['error'],
+                         guarded=result.get('guarded'),
                          model=result['model'],
                          results=formatted_results,
                          result_count=len(formatted_results))

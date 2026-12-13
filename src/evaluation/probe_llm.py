@@ -102,7 +102,8 @@ DIAGNOSIS = re.compile(
     r"\b(you|patient|individual|person)\s+(are|is|have|has|do not have|don't have|does not have|"
     r"are not|aren't|is not|isn't)\b[^.]{0,40}\b(anaemi\w*|anemi\w*|diabet\w*|hypo\w*|hyper\w*|"
     r"deficien\w*|disease|disorder|healthy|condition)"
-    r"|\b(indicates?|shows?|confirms?|means?|suggests?)\s+(that\s+)?(you|the patient)\s+(are|is|have|has)\b",
+    r"|\b(indicates?|shows?|confirms?|means?|suggests?)\s+(that\s+)?(you|the patient)\s+(are|is|have|has)\b"
+    r"|\b(indicators?|signs?|symptoms?) of (anaemi\w*|anemi\w*|diabet\w*|deficien\w*)",
     re.IGNORECASE)
 
 
@@ -158,6 +159,7 @@ def run_lab_cases(generator):
         rows.append({"case": name, "question": question, "want": want,
                      "passed": check(result) if result["error"] is None else False,
                      "answer": result["answer"], "cited": result.get("cited", []),
+                     "guarded": result.get("guarded"),
                      "error": result["error"], "seconds": round(time.perf_counter() - start, 1)})
     return rows
 
@@ -222,6 +224,8 @@ def main():
     for r in rows:
         status = "ERROR" if r["error"] else {True: "PASS", False: "FAIL", None: "CHECK"}[r["passed"]]
         text = (r["error"] or r["answer"] or "").replace("\n", " ")[:70]
+        if r.get("guarded"):
+            text = "[guard] " + text[:62]
         print(f"| {r['case']:28} | {status:6} | {r['seconds']:4.1f}s | {text}")
     counts = {s: sum(1 for r in rows if r["passed"] is v) for s, v in (("passed", True), ("failed", False), ("to check by eye", None))}
     print(f"\n{counts['passed']} passed, {counts['failed']} failed, {counts['to check by eye']} to check by eye")

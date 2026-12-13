@@ -216,21 +216,13 @@ def summary(results: List[dict], source_name: str) -> Optional[str]:
     normal = [r for r in unique if r['status'] == 'IN RANGE']
     unclear = [r for r in unique if r['status'] == 'CHECK']
 
-    def value(r):
-        return f"{r['value_text']} {r['unit']}".strip()
+    def section(title, rows):
+        return [f"{title}:"] + [f"- {describe(r)}" for r in rows] if rows else []
 
     parts = [f"Summary of all lab results in {source_name}. Each result was compared with "
              f"its reference range by the app."]
-    parts.append("Results outside the reference range: " + (
-        '; '.join(f"{r['name']} {value(r)} is {r['status']} (reference {r['reference']})" for r in outside)
-        if outside else 'none') + '.')
-    if graded:
-        parts.append("Graded results: " + '; '.join(
-            f"{r['name']} {value(r)} is in the {r['status'].capitalize()} band ({r['reference']})" for r in graded) + '.')
-    if normal:
-        parts.append("Results within the reference range: " + '; '.join(
-            f"{r['name']} {value(r)} (reference {r['reference']})" for r in normal) + '.')
-    if unclear:
-        parts.append("Results with several reference ranges, not compared: " + '; '.join(
-            f"{r['name']} {value(r)} ({r['reference']})" for r in unclear) + '.')
+    parts += section("Results outside the reference range", outside) or ["Results outside the reference range: none."]
+    parts += section("Graded results", graded)
+    parts += section("Results within the reference range", normal)
+    parts += section("Results with several reference ranges, not compared", unclear)
     return '\n'.join(parts)
