@@ -4,7 +4,8 @@ import os
 import re
 from html.parser import HTMLParser
 from typing import List
-from langchain_community.document_loaders import TextLoader, DirectoryLoader, PyPDFLoader
+from langchain_community.document_loaders import TextLoader, DirectoryLoader
+from pypdf import PdfReader
 from langchain.text_splitter import RecursiveCharacterTextSplitter
 from langchain.schema import Document
 from langchain_community.embeddings import HuggingFaceEmbeddings
@@ -100,6 +101,25 @@ class HealthcareDocumentIngestor:
         lines = (re.sub(r'[ \t]+', ' ', line).strip() for line in text.splitlines())
         return '\n'.join(line for line in lines if line)
     
+    @staticmethod
+    def read_pdf(file_path: str) -> List[Document]:
+        """Read a PDF page by page, keeping the page layout. Lab reports are
+        tables: read in plain mode, a value can end up lines away from its test
+        name and the column names can come last, so the model cannot tell the
+        result from the reference range. Layout mode keeps each table row on
+        one line ("FERRITIN 7.20 ng/mL 20 - 110"). Runs of spaces are collapsed
+        so the padding does not waste tokens."""
+        documents = []
+        for number, page in enumerate(PdfReader(file_path).pages):
+            try:
+                text = page.extract_text(extraction_mode="layout")
+            except Exception:  # unusual PDFs: fall back to plain mode
+                text = page.extract_text() or ''
+            lines = (re.sub(r'[ \t]+', ' ', line).strip() for line in text.splitlines())
+            text = '\n'.join(line for line in lines if line)
+            documents.append(Document(page_content=text, metadata={"page": number}))
+        return documents
+    
     def load_file(self, file_path: str, display_name: str = None, uploaded: bool = False) -> List[Document]:
         """
         Load one PDF, Markdown, text or HTML file (HTML is converted to its visible text).
@@ -109,7 +129,7 @@ class HealthcareDocumentIngestor:
         """
         extension = os.path.splitext(file_path)[1].lower()
         if extension == '.pdf':
-            documents = PyPDFLoader(file_path).load()
+            documents = self.read_pdf(file_path)
             source_type = 'pdf'
         elif extension == '.html':
             documents = [Document(page_content=self.html_to_text(self.read_text_file(file_path)))]
