@@ -54,7 +54,8 @@ def test_upload_uses_layout_and_keeps_metadata(tmp_path):
     make_pdf(pdf, REPORT)
     ingestor = HealthcareDocumentIngestor.__new__(HealthcareDocumentIngestor)
     docs = ingestor.load_file(str(pdf), display_name="report.pdf", uploaded=True)
-    assert "FERRITIN 7.20 ng/mL 20 - 110" in docs[0].page_content
+    # the row is read whole, then labelled by lab_values (see test_lab_values.py)
+    assert "FERRITIN: result 7.20 ng/mL; reference range 20 - 110; LOW" in docs[0].page_content
     assert docs[0].metadata["source_file"] == "report.pdf"
     assert docs[0].metadata["uploaded"] is True
     assert docs[0].metadata["page"] == 0

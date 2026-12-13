@@ -6,6 +6,7 @@ from html.parser import HTMLParser
 from typing import List
 from langchain_community.document_loaders import TextLoader, DirectoryLoader
 from pypdf import PdfReader
+from src.ingestion import lab_values
 from langchain.text_splitter import RecursiveCharacterTextSplitter
 from langchain.schema import Document
 from langchain_community.embeddings import HuggingFaceEmbeddings
@@ -141,12 +142,27 @@ class HealthcareDocumentIngestor:
             raise ValueError(f"Unsupported file type: {extension}")
         
         documents = [doc for doc in documents if doc.page_content.strip()]
+        documents = self.add_lab_results(documents, display_name or os.path.basename(file_path))
         for doc in documents:
             doc.metadata["source"] = file_path
             doc.metadata["source_file"] = display_name or os.path.basename(file_path)
             doc.metadata["source_type"] = 'upload' if uploaded else source_type
             if uploaded:
                 doc.metadata["uploaded"] = True
+        return documents
+    
+    @staticmethod
+    def add_lab_results(documents: List[Document], source_name: str) -> List[Document]:
+        """If the file is a lab report, rewrite each result row with its status
+        (LOW / HIGH / within the range, worked out in code, not by the LLM) and
+        add one summary passage listing every result. Other files are unchanged."""
+        results = []
+        for doc in documents:
+            doc.page_content, found = lab_values.annotate_text(doc.page_content)
+            results.extend(found)
+        summary = lab_values.summary(results, source_name)
+        if summary:
+            documents.append(Document(page_content=summary, metadata={"page": 0, "lab_summary": True}))
         return documents
     
     @staticmethod
