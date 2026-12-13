@@ -204,7 +204,8 @@ ollama pull llama3.2:3b
 
 # 6. Run the application
 #    (on the first run it also builds bm25_index.pkl from chroma_db/)
-#    Debug mode is off by default; set FLASK_DEBUG=1 in .env while developing
+#    Debug mode is off by default; set FLASK_DEBUG=1 in .env while developing.
+#    For a public online demo, set DEMO_MODE=1 to turn uploads off
 #    (see .env.example for all settings)
 python -m src.web.app
 

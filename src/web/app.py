@@ -16,6 +16,16 @@ app = Flask(__name__, template_folder="../../web/templates", static_folder="../.
 # across restarts; otherwise a random key is generated each time the app starts.
 app.secret_key = os.getenv('FLASK_SECRET_KEY') or secrets.token_hex(32)
 app.config['MAX_CONTENT_LENGTH'] = 16 * 1024 * 1024  # 16MB max file size
+# Demo mode (DEMO_MODE=1, for the public online demo): uploads are turned off, because
+# on a shared server every visitor's uploads would land in the same index that
+# everyone searches, and strangers could fill the disk or the LLM quota.
+DEMO_MODE = os.getenv('DEMO_MODE') == '1'
+
+@app.context_processor
+def inject_demo_mode():
+    """Make demo_mode available in every template"""
+    return {'demo_mode': DEMO_MODE}
+
 # Uploaded files are kept here, so re-running ingestion includes them (ignored by Git)
 app.config['UPLOAD_FOLDER'] = os.path.join('data', 'uploads')
 os.makedirs(app.config['UPLOAD_FOLDER'], exist_ok=True)
@@ -52,6 +62,10 @@ def index():
 @app.route('/upload', methods=['GET', 'POST'])
 def upload():
     if request.method == 'POST':
+        if DEMO_MODE:
+            flash('Uploads are turned off in the online demo', 'warning')
+            return redirect(url_for('upload'))
+        
         # Check if files were uploaded
         if 'files[]' not in request.files:
             flash('No files selected', 'error')
@@ -78,26 +92,29 @@ def upload():
             
             try:
                 documents = ingestor.load_file(filepath, display_name=filename, uploaded=True)
+                if not documents:
+                    os.remove(filepath)
+                    flash(f'No text found in {filename} (it is empty, or a scanned PDF without a text layer)', 'warning')
+                    continue
+                
+                # Add to ChromaDB and rebuild BM25, so both searches find the new chunks
+                chunks = ingestor.chunk_documents(documents)
+                added = retriever.add_documents(chunks)
             except Exception as e:
-                os.remove(filepath)
-                flash(f'Could not read {filename}: {e}', 'error')
+                # Don't leave a file on disk that isn't searchable
+                app.logger.exception(f"Upload of {filename} failed")
+                if os.path.exists(filepath):
+                    os.remove(filepath)
+                flash(f'Could not add {filename}: {e}', 'error')
                 continue
             
-            if not documents:
-                os.remove(filepath)
-                flash(f'No text found in {filename} (it is empty, or a scanned PDF without a text layer)', 'warning')
-                continue
-            
-            # Add to ChromaDB and rebuild BM25, so both searches find the new chunks
-            chunks = ingestor.chunk_documents(documents)
-            added = retriever.add_documents(chunks)
             if added:
                 flash(f'Added {filename} ({added} new chunk{"s" if added != 1 else ""})', 'success')
             else:
                 flash(f'{filename} is already in the index, nothing new was added', 'info')
         
-        # Back to the upload page, where the messages are shown
-        return redirect(url_for('upload'))
+        # On to the question page; the per-file messages are shown there too
+        return redirect(url_for('index'))
     
     return render_template('upload.html')
 
