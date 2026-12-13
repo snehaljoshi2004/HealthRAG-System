@@ -125,6 +125,37 @@ class HybridRetriever:
         
         return chunks, bm25
     
+    @staticmethod
+    def _file_name(source: str) -> str:
+        """File name from a stored 'source' path. Both kinds of slash are handled,
+        because on Windows the same upload can be recorded as data\\uploads\\x.md
+        or data/uploads\\x.md depending on whether the app or ingestion stored it."""
+        return os.path.basename((source or '').replace('\\', '/'))
+    
+    def uploaded_chunk_counts(self) -> Dict[str, int]:
+        """Number of chunks in ChromaDB for each uploaded file (by stored file name)"""
+        data = self.vectorstore.get(where={'uploaded': True}, include=['metadatas'])
+        counts = {}
+        for metadata in data['metadatas']:
+            name = self._file_name(metadata.get('source'))
+            counts[name] = counts.get(name, 0) + 1
+        return counts
+    
+    def remove_uploaded_file(self, stored_name: str) -> int:
+        """
+        Remove every chunk of one uploaded file from ChromaDB and rebuild BM25,
+        so the document can no longer be found by either search.
+        Returns how many chunks were removed.
+        """
+        data = self.vectorstore.get(where={'uploaded': True}, include=['metadatas'])
+        ids = [chunk_id for chunk_id, metadata in zip(data['ids'], data['metadatas'])
+               if self._file_name(metadata.get('source')) == stored_name]
+        if ids:
+            self.vectorstore.delete(ids=ids)
+            self.chunks, self.bm25 = self._build_bm25()
+        logger.info(f"Removed {len(ids)} chunks of {stored_name}")
+        return len(ids)
+    
     def add_documents(self, chunks: List[Document]) -> int:
         """
         Add new chunks (e.g. from an upload) to ChromaDB and rebuild BM25,

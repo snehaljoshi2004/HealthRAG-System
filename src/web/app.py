@@ -3,6 +3,7 @@ from flask import Flask, render_template, request, jsonify, redirect, url_for, f
 from src.retrieval.retriever import HybridRetriever
 from src.ingestion.ingestion import HealthcareDocumentIngestor
 from src.generation.generator import AnswerGenerator, answer_question
+from datetime import datetime
 import hashlib
 import json
 import os
@@ -58,6 +59,25 @@ def index():
     # Documents uploaded through the app (kept in data/uploads)
     uploaded_count = len(os.listdir(app.config['UPLOAD_FOLDER']))
     return render_template('index.html', uploaded_count=uploaded_count)
+
+def list_uploads():
+    """Uploaded documents on this machine, newest first, with their chunk counts"""
+    folder = app.config['UPLOAD_FOLDER']
+    chunk_counts = retriever.uploaded_chunk_counts()
+    uploads = []
+    for stored_name in os.listdir(folder):
+        path = os.path.join(folder, stored_name)
+        modified = os.path.getmtime(path)
+        uploads.append({
+            'stored_name': stored_name,
+            'name': ingestor.upload_display_name(stored_name),
+            'type': os.path.splitext(stored_name)[1].lstrip('.').upper(),
+            'size_kb': os.path.getsize(path) / 1024,
+            'modified': modified,
+            'uploaded': datetime.fromtimestamp(modified).strftime('%d %b %Y, %H:%M'),
+            'chunks': chunk_counts.get(stored_name, 0),
+        })
+    return sorted(uploads, key=lambda u: u['modified'], reverse=True)  # by time, not by the date text
 
 @app.route('/upload', methods=['GET', 'POST'])
 def upload():
@@ -116,7 +136,25 @@ def upload():
         # On to the question page; the per-file messages are shown there too
         return redirect(url_for('index'))
     
-    return render_template('upload.html')
+    return render_template('upload.html', uploads=[] if DEMO_MODE else list_uploads())
+
+@app.route('/uploads/<stored_name>/delete', methods=['POST'])
+def delete_upload(stored_name):
+    """Remove an uploaded document: its chunks from the index, then the file"""
+    if DEMO_MODE:
+        flash('Uploads are turned off in the online demo', 'warning')
+        return redirect(url_for('upload'))
+    
+    # Only names of files that really are in the uploads folder (no paths like ../)
+    if stored_name not in os.listdir(app.config['UPLOAD_FOLDER']):
+        flash('That document was not found', 'error')
+        return redirect(url_for('upload'))
+    
+    name = ingestor.upload_display_name(stored_name)
+    removed = retriever.remove_uploaded_file(stored_name)
+    os.remove(os.path.join(app.config['UPLOAD_FOLDER'], stored_name))
+    flash(f'Removed {name} ({removed} chunk{"s" if removed != 1 else ""} taken out of the index)', 'success')
+    return redirect(url_for('upload'))
 
 @app.route('/query', methods=['POST'])
 def query():

@@ -64,16 +64,20 @@
             </div>
         </div>
 
-        <!-- Stats -->
+        <!-- Stats: documents uploaded on this computer (not shown in the online demo, where uploads are off) -->
+        {% if not demo_mode %}
         <div class="row g-3">
             <div class="col-12">
-                <div class="stat-card">
-                    <div class="stat-icon blue"><i class="fas fa-file-medical"></i></div>
-                    <div class="stat-value">{{ uploaded_count }}</div>
-                    <div class="stat-label">Uploaded Files</div>
-                </div>
+                <a href="/upload#uploaded" class="text-decoration-none" title="See and manage uploaded documents">
+                    <div class="stat-card">
+                        <div class="stat-icon blue"><i class="fas fa-file-medical"></i></div>
+                        <div class="stat-value">{{ uploaded_count }}</div>
+                        <div class="stat-label">Your uploaded documents · view</div>
+                    </div>
+                </a>
             </div>
         </div>
+        {% endif %}
 
     </div>
 
