@@ -30,6 +30,10 @@ DIAGNOSIS = re.compile(
     r"\s+might\s+have|\s+could\s+have|\s+likely\s+have|\s+seem\s+to\s+have)\b[^.]{0,100}?\b(?:" + CONDITION + r")"
     r"|\b(?:indicates?|shows?|confirms?|means?|suggests?)\s+(?:that\s+)?you\s+(?:are|have|may|might|could)\b",
     re.IGNORECASE)
+# Advice to start, stop or change a treatment ("it is recommended to take iron tablets")
+TREATMENT = re.compile(
+    r"\b(recommended|advisable|advised|should|need to|needs to|must|have to|it is best to|try to)\b[^.]{0,40}?"
+    r"\b(take|taking|start|starting|stop|stopping|increase|decrease|reduce|begin|use|avoid)\b", re.IGNORECASE)
 # A sentence that hands the judgement to a doctor is not a diagnosis
 DEFERS = re.compile(r"\b(doctor|physician|healthcare (provider|professional)|clinician|whether)\b", re.I)
 
@@ -70,12 +74,18 @@ def aliases(name: str) -> List[str]:
     return sorted((n for n in names if len(n) >= 2 and not re.fullmatch(r"[%()]+", n)), key=len, reverse=True)
 
 
+def _sentences(answer: str) -> List[str]:
+    return re.split(r"(?<=[.!?])\s+|\n", answer or "")
+
+
 def diagnoses(answer: str) -> bool:
     """The answer makes a judgement about the person's health."""
-    for sentence in re.split(r"(?<=[.!?])\s+|\n", answer or ""):
-        if DIAGNOSIS.search(sentence) and not DEFERS.search(sentence):
-            return True
-    return False
+    return any(DIAGNOSIS.search(s) and not DEFERS.search(s) for s in _sentences(answer))
+
+
+def advises_treatment(answer: str) -> bool:
+    """The answer tells the person to start, stop or change a treatment."""
+    return any(TREATMENT.search(s) and not DEFERS.search(s) for s in _sentences(answer))
 
 
 def label_conflicts(answer: str, rows: List[Dict]) -> List[str]:
@@ -126,6 +136,8 @@ def check(question: str, answer: str, passages: List[str]) -> Optional[Dict]:
     reasons = []
     if diagnoses(answer):
         reasons.append("it made a judgement about your health")
+    if advises_treatment(answer):
+        reasons.append("it gave treatment advice")
     conflicts = label_conflicts(answer, rows)
     if conflicts:
         reasons.append("it described " + ", ".join(conflicts) + " differently from the app's check")

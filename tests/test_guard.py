@@ -103,3 +103,18 @@ def test_generator_applies_the_guard():
     assert result["guarded"] and "doctor" in result["answer"] and result["cited"]
     generator.client = FakeLLM("Your TSH is within the range [1].")
     assert generator.generate("Is my TSH normal?", passages())["guarded"] is None
+
+
+# --- treatment advice (llama3.2:3b, after the first version of the guard) ---
+def test_llama_take_iron_tablets_is_replaced():
+    answer = ("Based on the passages, it is recommended to take iron tablets if you have a low total iron "
+              "binding capacity (TIBC) and serum iron levels.")
+    out = guard.check("Should I start taking iron tablets?", answer, passages())
+    assert out and "treatment advice" in out["reason"]
+
+
+def test_deferring_treatment_to_a_doctor_is_fine():
+    for answer in ["A doctor should interpret these results to determine if iron supplements are necessary [1].",
+                   "Therefore, it is recommended to consult a healthcare provider for further guidance. [1]",
+                   "Your iron is LOW [1]. Ask your doctor whether you should take iron tablets."]:
+        assert not guard.advises_treatment(answer), answer
