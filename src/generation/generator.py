@@ -126,7 +126,8 @@ class AnswerGenerator:
         # Safety doesn't depend on the model obeying: check the answer in code
         replaced = guard.check(question, answer, passages)
         if replaced:
-            logger.info(f"Answer replaced by the guard: {replaced['reason']}")
+            if replaced["reason"]:
+                logger.info(f"Answer replaced by the guard: {replaced['reason']}")
             answer = replaced["answer"]
         return {"answer": answer, "cited": find_citations(answer, len(passages)), "used": len(passages),
                 "guarded": replaced["reason"] if replaced else None}

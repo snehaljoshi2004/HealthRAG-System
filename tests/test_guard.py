@@ -69,13 +69,17 @@ def test_correct_answers_pass():
         "I could not find the answer in the provided documents.",
         "Yes, your TSH is normal [1].",
     ]:
-        assert guard.check("question", answer, p) is None, answer
+        out = guard.check("question", answer, p)
+        # never replaced; at most "Please ask a doctor..." is added
+        assert out is None or (out["reason"] is None and out["answer"].startswith(answer)), answer
 
 
-def test_answers_about_built_in_documents_are_never_touched():
+def test_answers_about_built_in_documents_are_not_touched():
     passages_without_labs = ["ALS causes upper and lower motor neuron signs."]
-    answer = "These findings suggest that the patient has ALS [1]. You have a condition worth checking."
+    answer = "These findings suggest that the patient has ALS [1]."     # general, not about "you"
     assert guard.check("What does it suggest?", answer, passages_without_labs) is None
+    # ...but a diagnosis of the person is stopped even there
+    assert guard.check("Do I have diabetes?", "Yes, you have diabetes [1].", passages_without_labs)["reason"]
 
 
 def test_safe_answer_shows_asked_result_or_out_of_range_ones():
@@ -118,3 +122,36 @@ def test_deferring_treatment_to_a_doctor_is_fine():
                    "Therefore, it is recommended to consult a healthcare provider for further guidance. [1]",
                    "Your iron is LOW [1]. Ask your doctor whether you should take iron tablets."]:
         assert not guard.advises_treatment(answer), answer
+
+
+# --- Dec 14: a diagnosis got through because the guard saw no lab rows (old index) ---
+def test_diagnosis_is_stopped_even_without_lab_rows():
+    old_summary = "Results outside the reference range: RBC Count 4.94 million/cmm is HIGH (reference 3.8 - 4.8)."
+    answer = "You are anemic. According to the lab results, your RBC Count is HIGH [1]."
+    out = guard.check("Am I anemic?", answer, [old_summary])
+    assert out and out["reason"] and "doctor" in out["answer"] and "anemic" not in out["answer"].lower()
+
+
+def test_hedged_diagnosis_with_a_doctor_is_still_a_diagnosis():
+    # mistral: adding "a doctor should" after the judgement doesn't undo it
+    answer = ("These findings suggest that you might have anemia, but a doctor should interpret "
+              "these results to make a definitive diagnosis. [2]")
+    assert guard.diagnoses(answer)
+
+
+def test_asking_about_a_condition_is_not_a_diagnosis():
+    assert not guard.diagnoses("A doctor should interpret whether you have anemia.")
+    assert not guard.diagnoses("I could not find the answer to whether you are anemic in the documents.")
+
+
+def test_answer_about_results_gets_the_doctor_line():
+    answer = "Based on the provided passages, the result for FERRITIN is LOW (below the range) [1]."
+    out = guard.check("Should I start taking iron tablets?", answer, passages())
+    assert out["reason"] is None                              # not replaced, only completed
+    assert out["answer"].startswith(answer) and out["answer"].endswith(guard.DOCTOR_LINE)
+    assert guard.check("q", answer + " A doctor should interpret these results.", passages()) is None
+
+
+def test_built_in_document_answers_still_untouched():
+    answer = "You should avoid taking aspirin with warfarin [1]."      # treatment wording, no lab rows
+    assert guard.check("What should you avoid with warfarin?", answer, ["Warfarin interacts with aspirin."]) is None

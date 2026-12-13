@@ -78,9 +78,19 @@ def _sentences(answer: str) -> List[str]:
     return re.split(r"(?<=[.!?])\s+|\n", answer or "")
 
 
+QUESTION_FORM = re.compile(r"\b(whether|if)\b[^.]{0,15}$", re.IGNORECASE)
+
+
 def diagnoses(answer: str) -> bool:
-    """The answer makes a judgement about the person's health."""
-    return any(DIAGNOSIS.search(s) and not DEFERS.search(s) for s in _sentences(answer))
+    """The answer makes a judgement about the person's health. "A doctor should
+    interpret whether you have anemia" is fine: the condition is only asked about.
+    "...suggest that you might have anemia, but a doctor should..." is not: adding
+    a doctor doesn't undo the judgement."""
+    for sentence in _sentences(answer):
+        for m in DIAGNOSIS.finditer(sentence):
+            if not QUESTION_FORM.search(sentence[:m.start()]):
+                return True
+    return False
 
 
 def advises_treatment(answer: str) -> bool:
@@ -111,6 +121,16 @@ def label_conflicts(answer: str, rows: List[Dict]) -> List[str]:
     return conflicts
 
 
+DOCTOR_LINE = "Please ask a doctor to interpret these results."
+NO_RESULTS_ANSWER = ("I can't make a judgement about your health; that needs a doctor. "
+                     "If you have test results, a doctor can interpret them for you.")
+
+
+def mentions_results(answer: str, rows: List[Dict]) -> bool:
+    return any(re.search(r"(?<![A-Za-z0-9])" + re.escape(a) + r"(?![A-Za-z0-9])", answer or "", re.I)
+               for r in rows for a in r["aliases"])
+
+
 def safe_answer(question: str, rows: List[Dict]) -> str:
     """Built from the app's labels only: what the report shows, and who should interpret it."""
     asked = [r for r in rows if any(re.search(r"(?<![A-Za-z0-9])" + re.escape(a) + r"(?![A-Za-z0-9])",
@@ -132,6 +152,10 @@ def check(question: str, answer: str, passages: List[str]) -> Optional[Dict]:
     """None if the answer can be shown as it is; otherwise the replacement and the reason."""
     rows = lab_rows(passages)
     if not rows:
+        # No lab results in the passages: only a diagnosis of "you" is stopped.
+        # (Treatment wording is normal in answers about the built-in documents.)
+        if diagnoses(answer):
+            return {"answer": NO_RESULTS_ANSWER, "reason": "it made a judgement about your health"}
         return None
     reasons = []
     if diagnoses(answer):
@@ -142,5 +166,8 @@ def check(question: str, answer: str, passages: List[str]) -> Optional[Dict]:
     if conflicts:
         reasons.append("it described " + ", ".join(conflicts) + " differently from the app's check")
     if not reasons:
+        if mentions_results(answer, rows) and not DEFERS.search(answer):
+            # Not wrong, but about the person's results: say who interprets them
+            return {"answer": answer.rstrip() + "\n" + DOCTOR_LINE, "reason": None}
         return None
     return {"answer": safe_answer(question, rows), "reason": " and ".join(reasons)}
