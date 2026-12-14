@@ -149,7 +149,7 @@ def judge(row: dict, extra_bands: List[dict]) -> Tuple[str, str]:
         for b in bands:
             if _inside(row['value'], b):
                 return b['label'].upper(), b['text'] if b['label'] in b['text'] else f"{b['label']}: {b['text']}"
-        return 'CHECK', '; '.join(b['text'] for b in bands)
+        return 'CHECK', ' / '.join(b['text'] for b in bands)
 
     if len(ranges) == 1:
         return _status(row['value'], ranges[0]), ranges[0]['text']
@@ -157,7 +157,7 @@ def judge(row: dict, extra_bands: List[dict]) -> Tuple[str, str]:
     if adult:
         return _status(row['value'], adult[0]), adult[0]['text']
     # several ranges (e.g. male and female) and no way to tell which applies: don't guess
-    return 'CHECK', '; '.join(r['text'] for r in ranges)
+    return 'CHECK', ' / '.join(r['text'] for r in ranges)
 
 
 DESCRIPTION = {'IN RANGE': 'within the range', 'LOW': 'LOW (below the range)',
