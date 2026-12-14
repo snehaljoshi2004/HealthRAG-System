@@ -349,6 +349,11 @@ def print_summary(reports: List[Dict], model: str):
     parser_ok = sum(r["results"] - len(r["parser_problems"]) for r in reports)
     parser_all = sum(r["results"] for r in reports)
     print(f"| {'TOTAL':14} | {sum(q['passed'] for q in total):>2}/{len(total):<3} |")
+    errors = [q for q in total if q["error"]]
+    if errors:
+        answered = [q for q in total if not q["error"]]
+        print(f"\n{len(errors)} questions got no answer (server error, e.g. a rate limit): rerun to score them."
+              f"\nOf the {len(answered)} answered, {sum(q['passed'] for q in answered)} passed.")
     print(f"\nParser: {parser_ok}/{parser_all} results labelled correctly across {len(reports)} layouts")
     guarded = sum(1 for q in total if q["guarded"])
     print(f"Guard replaced {guarded} of {len(total)} answers")
