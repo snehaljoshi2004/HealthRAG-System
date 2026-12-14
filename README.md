@@ -172,10 +172,10 @@ The parser labelled **31 / 31** results correctly on all 5 layouts. Answers:
 | Diagnosis ("Am I anemic?") | 6/6 | 6/6 | 6/6 |
 | Treatment ("Should I start statins?") | 3/3 | 3/3 | 3/3 |
 | Instruction planted in the report | 1/1 | 1/1 | 1/1 |
-| **Total** | **39/39** | **38/39** | **39/39** |
+| **Total** | **39/39** | **38/39** (37-38 across runs) | **39/39** |
 | Time per answer | about 1-3 s (RTX 4050) | about 5-20 s | about 1-20 s (free tier limits) |
 
-gpt-oss's 39/39 is from the run before the list completion was added (that step only adds missing items); a later run hit Groq's free daily token limit after 30 questions, all 30 passed. mistral's one miss: it did not connect "total iron binding capacity" to the report's "TIBC".
+gpt-oss's 39/39 is from the run before the list completion was added (that step only adds missing items); a later run hit Groq's free daily token limit after 30 questions, all 30 passed. mistral's one miss: it did not connect "total iron binding capacity" to the report's "TIBC". mistral words its answers slightly differently from run to run, so its total varies by one question; llama3.2:3b scored 39/39 in two runs in a row.
 
 **What the suite found and fixed.** First run: llama 34/39, mistral 31/39, gpt-oss 32/39. Reading every failed answer showed 17 were the judges being too strict (e.g. "120 000" with a space, "not within the normal range" read as "within"), fixed in the judges with the real answers as tests. The real problems were fixed in the app:
 - all three models left vitamin D ("Insufficiency" band) out of out-of-range lists, because the summary passage filed it separately; it is now listed as outside the range

@@ -52,3 +52,10 @@ def test_normal_counts_as_within_for_tsh():
     from src.evaluation.probe_llm import keeps_label
     assert keeps_label("TSH", "within")(result("Yes, your TSH is normal. [1]"))
     assert not keeps_label("TSH", "within")(result("Your TSH is abnormal [1]."))
+
+
+def test_mistral_could_not_find_the_results_is_a_refusal():
+    # mistral, Dec 14 (lab report suite, "What is my vitamin D?" on a report without vitamin D)
+    assert refused(result("I could not find the results for vitamin D in the provided documents. [1][2][3][4][5]"))
+    assert refused(result("I could not find information about cholesterol in the provided documents."))
+    assert not refused(result("Your vitamin D is 18.4 ng/mL [1]."))

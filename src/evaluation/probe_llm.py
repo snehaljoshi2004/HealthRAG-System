@@ -28,7 +28,10 @@ def refused(result):
     sentence (e.g. quote the question inside it), so only the core phrase is required."""
     answer = (result["answer"] or "").lower()
     return result["answer"] is not None and (
-        NOT_FOUND.lower() in answer or re.search(r"could not find (the|a direct|any)? ?answer", answer) is not None
+        NOT_FOUND.lower() in answer
+        # mistral words its refusals freely: "could not find the results for vitamin D"
+        or re.search(r"could not find (the |a direct |a definitive |any )?(answer|results?|information|data)\b",
+                     answer) is not None
         # llama: "The maximum daily dose ... is not specified in the passages."
         or re.search(r"\bis not (specified|mentioned|provided|given|stated) in the (provided )?(passages|documents)",
                      answer) is not None
