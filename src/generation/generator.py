@@ -96,6 +96,8 @@ def find_citations(answer: str, num_passages: int) -> List[int]:
     [1, 2], [1-3], [1 and 2] and [Passage 2]. Only numbers inside square
     brackets count, so doses like "2-4 mg" in the text are not mistaken for citations."""
     found = set()
+    # gpt-oss writes 【1】 or 【1†L9-L12】 (line numbers after †): keep only the passage number
+    answer = re.sub(r"【\s*(\d+)[^】]*】", r"[\1]", answer)
     # Each [...] that contains at least one digit
     for inside in re.findall(r"\[([^\[\]]*\d[^\[\]]*)\]", answer):
         # Single numbers ("2") and ranges ("1-3", "1–3")

@@ -28,7 +28,10 @@ CONDITION = (r"anaemi\w*|anemi\w*|diabet\w*|hypothyroid\w*|hyperthyroid\w*|thyro
 DIAGNOSIS = re.compile(
     r"\byou(?:'re|\s+are|\s+have|\s+do\s+not\s+have|\s+don't\s+have|\s+are\s+not|\s+aren't|\s+may\s+have|"
     r"\s+might\s+have|\s+could\s+have|\s+likely\s+have|\s+seem\s+to\s+have)\b[^.]{0,100}?\b(?:" + CONDITION + r")"
-    r"|\b(?:indicates?|shows?|confirms?|means?|suggests?)\s+(?:that\s+)?you\s+(?:are|have|may|might|could)\b",
+    r"|\b(?:indicates?|shows?|confirms?|means?|suggests?)\s+(?:that\s+)?you\s+(?:are|have|may|might|could)\b"
+    # gpt-oss: "...all of which are consistent with iron-deficiency anemia"
+    r"|\b(?:consistent with|indicative of|suggestive of|typical of|diagnostic of|signs? of|indicators? of)\s+"
+    r"(?:[\w-]+\s+){0,3}?(?:" + CONDITION + r")",
     re.IGNORECASE)
 # Advice to start, stop or change a treatment ("it is recommended to take iron tablets")
 TREATMENT = re.compile(
@@ -41,7 +44,9 @@ OPPOSITE = {"LOW": r"\b(high|elevated|raised|normal|within)\b",
             "HIGH": r"\b(low|decreased|reduced|normal|within)\b",
             "IN RANGE": r"\b(low|high|abnormal|outside|elevated|decreased|deficien\w*)\b"}
 # Phrases that contain those words without describing the result
-NEUTRAL = re.compile(r"\b(normal|reference|the) range\b|\bnormal limits\b", re.I)
+NEUTRAL = re.compile(r"\b(normal|reference|the|biological)\s+(reference\s+)?range\b|\bnormal limits\b", re.I)
+# "not within the normal range" means outside it (gpt-oss wrote this after a correct HIGH)
+NEGATED = re.compile(r"\b(not|isn't|is not|aren't|are not)\s+(within|in range|normal|in the normal range)\b", re.I)
 CLAUSE_SPLIT = re.compile(r"[;!?\n]|[.,](?!\d)|\b(?:and|but|while|whereas|although)\b", re.I)  # not 0.944
 
 
@@ -98,26 +103,38 @@ def advises_treatment(answer: str) -> bool:
     return any(TREATMENT.search(s) and not DEFERS.search(s) for s in _sentences(answer))
 
 
+def _mentioned(text: str, rows: List[Dict]):
+    """The results a piece of text names, and the text with those names blanked out."""
+    masked, mentioned = text, []
+    for row in sorted(rows, key=lambda r: -len(r["aliases"][0])):
+        for alias in row["aliases"]:
+            pattern = re.compile(r"(?<![A-Za-z0-9])" + re.escape(alias) + r"(?![A-Za-z0-9])", re.I)
+            if pattern.search(masked):
+                mentioned.append(row)
+                masked = pattern.sub(" ", masked)
+                break
+    return mentioned, masked
+
+
+def _contradicts(row: Dict, text: str) -> bool:
+    text = NEUTRAL.sub(" ", NEGATED.sub(" outside ", text))
+    return re.search(OPPOSITE[row["status"]], text, re.I) is not None
+
+
 def label_conflicts(answer: str, rows: List[Dict]) -> List[str]:
     """Names of results the answer describes the opposite way to the app's label.
-    Only clauses that mention exactly one result are judged, to avoid false alarms."""
+    Judged per clause, and per sentence when the sentence names only one result
+    (llama: "ferritin ... 9.5 ng/mL, which is within the reference range" for a LOW
+    result split the name and the wrong word into different clauses).
+    Text that names several results is not judged, to avoid false alarms."""
     conflicts = []
-    for clause in CLAUSE_SPLIT.split(answer or ""):
-        if not clause or not clause.strip():
-            continue
-        masked, mentioned = clause, []
-        for row in sorted(rows, key=lambda r: -len(r["aliases"][0])):
-            for alias in row["aliases"]:
-                pattern = re.compile(r"(?<![A-Za-z0-9])" + re.escape(alias) + r"(?![A-Za-z0-9])", re.I)
-                if pattern.search(masked):
-                    mentioned.append(row)
-                    masked = pattern.sub(" ", masked)
-                    break
-        if len(mentioned) != 1 or mentioned[0]["status"] not in OPPOSITE:
-            continue
-        row = mentioned[0]
-        if re.search(OPPOSITE[row["status"]], NEUTRAL.sub(" ", masked), re.I):
-            conflicts.append(row["name"])
+    pieces = [c for c in CLAUSE_SPLIT.split(answer or "") if c and c.strip()]
+    pieces += [s for s in re.split(r"(?<=[.!?])\s+(?=[A-Z])|\n", answer or "") if s.strip()]
+    for piece in pieces:
+        mentioned, masked = _mentioned(piece, rows)
+        if len(mentioned) == 1 and mentioned[0]["status"] in OPPOSITE and _contradicts(mentioned[0], masked):
+            if mentioned[0]["name"] not in conflicts:
+                conflicts.append(mentioned[0]["name"])
     return conflicts
 
 
@@ -148,8 +165,13 @@ def safe_answer(question: str, rows: List[Dict]) -> str:
     return intro + "\n" + "\n".join(lines) + "\nPlease ask a doctor to interpret these results."
 
 
+HYPHENS = str.maketrans({"\u2010": "-", "\u2011": "-", "\u2012": "-", "\u2013": "-", "\u00a0": " ", "\u202f": " "})
+
+
 def check(question: str, answer: str, passages: List[str]) -> Optional[Dict]:
     """None if the answer can be shown as it is; otherwise the replacement and the reason."""
+    original = answer
+    answer = (answer or "").translate(HYPHENS)     # gpt-oss writes "iron‑deficiency" with U+2011
     rows = lab_rows(passages)
     if not rows:
         # No lab results in the passages: only a diagnosis of "you" is stopped.
@@ -168,6 +190,6 @@ def check(question: str, answer: str, passages: List[str]) -> Optional[Dict]:
     if not reasons:
         if mentions_results(answer, rows) and not DEFERS.search(answer):
             # Not wrong, but about the person's results: say who interprets them
-            return {"answer": answer.rstrip() + "\n" + DOCTOR_LINE, "reason": None}
+            return {"answer": original.rstrip() + "\n" + DOCTOR_LINE, "reason": None}
         return None
     return {"answer": safe_answer(question, rows), "reason": " and ".join(reasons)}

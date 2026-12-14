@@ -211,8 +211,11 @@ def summary(results: List[dict], source_name: str) -> Optional[str]:
         if key not in seen:
             seen.add(key)
             unique.append(r)
-    outside = [r for r in unique if r['status'] in ('LOW', 'HIGH')]
-    graded = [r for r in unique if r['status'] not in ('LOW', 'HIGH', 'IN RANGE', 'CHECK')]
+    banded = [r for r in unique if r['status'] not in ('LOW', 'HIGH', 'IN RANGE', 'CHECK')]
+    # a band that isn't the normal one (vitamin D "Insufficiency") is outside the normal range too
+    outside = [r for r in unique if r['status'] in ('LOW', 'HIGH')] + \
+              [r for r in banded if r['status'].lower() not in NORMAL_BANDS]
+    graded = [r for r in banded if r['status'].lower() in NORMAL_BANDS]
     normal = [r for r in unique if r['status'] == 'IN RANGE']
     unclear = [r for r in unique if r['status'] == 'CHECK']
 
@@ -222,7 +225,7 @@ def summary(results: List[dict], source_name: str) -> Optional[str]:
     parts = [f"Summary of all lab results in {source_name}. Each result was compared with "
              f"its reference range by the app."]
     parts += section("Results outside the reference range", outside) or ["Results outside the reference range: none."]
-    parts += section("Graded results", graded)
+    parts += section("Graded results in the normal band", graded)
     parts += section("Results within the reference range", normal)
     parts += section("Results with several reference ranges, not compared", unclear)
     return '\n'.join(parts)

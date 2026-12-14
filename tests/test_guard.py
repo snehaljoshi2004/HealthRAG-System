@@ -155,3 +155,27 @@ def test_answer_about_results_gets_the_doctor_line():
 def test_built_in_document_answers_still_untouched():
     answer = "You should avoid taking aspirin with warfarin [1]."      # treatment wording, no lab rows
     assert guard.check("What should you avoid with warfarin?", answer, ["Warfarin interacts with aspirin."]) is None
+
+
+# --- Dec 14: real answers from the lab report suite ---
+def test_llama_within_for_a_low_result_is_caught():
+    answer = ("Your ferritin level is reported as 9.5 ng/mL, which is within the reference range of 20 - 110 "
+              "ng/mL. However, since your ferritin level is below the lower end of the range, it is reported "
+              "as LOW (below the range). [1][2]")
+    assert guard.label_conflicts(answer, guard.lab_rows(passages())) == ["FERRITIN"]
+
+
+def test_not_within_after_a_correct_high_is_fine():
+    answer = ("Your TOTAL IRON BINDING CAPACITY is 472.62 ug/dL, which is above the normal reference range and "
+              "flagged as HIGH [1]. This indicates the result is elevated, not within the normal range.")
+    assert guard.label_conflicts(answer, guard.lab_rows(passages())) == []
+
+
+def test_consistent_with_a_condition_is_a_diagnosis():
+    assert guard.diagnoses("Low ferritin and high TIBC are consistent with iron‑deficiency anemia [2].".translate(guard.HYPHENS))
+
+
+def test_gpt_oss_citations_are_read():
+    from src.generation.generator import find_citations
+    assert find_citations("TIBC is 480 µg/dL【1†L9-L12】【2†L13-L16】.", 5) == [1, 2]
+    assert find_citations("Hemoglobin is 10.9 g/dL【1】【2】.", 5) == [1, 2]
