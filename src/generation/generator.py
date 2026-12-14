@@ -8,7 +8,7 @@ Works with any OpenAI-compatible API. Choose one with three settings
         LLM_MODEL=llama3.2:3b
     Groq, cloud free tier:
         LLM_BASE_URL=https://api.groq.com/openai/v1
-        LLM_MODEL=llama-3.3-70b-versatile
+        LLM_MODEL=openai/gpt-oss-120b
         LLM_API_KEY=your-groq-key
 """
 import logging
@@ -38,6 +38,10 @@ LLM_API_KEY = os.getenv("LLM_API_KEY", "ollama")  # Ollama needs a value but ign
 # count text conservatively (~3 characters per token), leaving room for the
 # instructions, a long question and the answer. With a bigger context (e.g.
 # OLLAMA_CONTEXT_LENGTH=8192, or a cloud API) raise it so all 5 passages fit.
+# Retries when the server says "too many requests" (Groq's free tier limits tokens per
+# minute); the client waits as long as the server asks before trying again.
+LLM_MAX_RETRIES = int(os.getenv("LLM_MAX_RETRIES", "1"))
+
 MAX_PASSAGES = 5
 MAX_PASSAGE_CHARS = int(os.getenv("LLM_MAX_PASSAGE_CHARS", "9000"))
 
@@ -107,7 +111,7 @@ class AnswerGenerator:
                  api_key: str = LLM_API_KEY, timeout: float = 120):
         self.base_url = base_url
         self.model = model
-        self.client = OpenAI(base_url=base_url, api_key=api_key, timeout=timeout, max_retries=1)
+        self.client = OpenAI(base_url=base_url, api_key=api_key, timeout=timeout, max_retries=LLM_MAX_RETRIES)
 
     def generate(self, question: str, passages: List[str]) -> Dict:
         """Ask the LLM to answer from the passages. Returns the answer and the cited passage numbers."""
