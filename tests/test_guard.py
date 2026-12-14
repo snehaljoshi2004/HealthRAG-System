@@ -179,3 +179,28 @@ def test_gpt_oss_citations_are_read():
     from src.generation.generator import find_citations
     assert find_citations("TIBC is 480 µg/dL【1†L9-L12】【2†L13-L16】.", 5) == [1, 2]
     assert find_citations("Hemoglobin is 10.9 g/dL【1】【2】.", 5) == [1, 2]
+
+
+# --- Dec 14: completeness of out-of-range lists (real answers from the lab report suite) ---
+def test_list_that_left_one_out_gets_it_added():
+    # llama3.2:3b listed 4 of the 5 out-of-range results
+    rows = guard.lab_rows(passages())        # sample: Hemoglobin, RBC, MCH, FERRITIN, IRON, TIBC flagged
+    answer = ("Your Hemoglobin is LOW, RBC Count is HIGH, MCH is LOW, FERRITIN is LOW and IRON is LOW [1].")
+    missing = guard.missing_from_list(answer, rows)
+    assert [r["name"] for r in missing] == ["TOTAL IRON BINDING CAPACITY"]
+    out = guard.check("Which of my results are outside the normal range?", answer, passages())
+    assert out["reason"] is None and out["answer"].startswith(answer)          # completed, not replaced
+    assert "also found outside the reference range: TOTAL IRON BINDING CAPACITY 472.62" in out["answer"]
+
+
+def test_complete_list_and_single_results_get_nothing_added():
+    rows = guard.lab_rows(passages())
+    complete = "Hemoglobin LOW, RBC Count HIGH, MCH LOW, FERRITIN LOW, IRON LOW and TIBC HIGH [1]."
+    assert guard.missing_from_list(complete, rows) == []
+    assert guard.missing_from_list("Your RBC Count is HIGH while MCH is LOW [1].", rows) == []   # not a list
+    assert guard.missing_from_list("Your TSH is within the range [1].", rows) == []
+
+
+def test_names_in_another_word_order_count():
+    assert guard._words_in_a_sentence("fasting glucose 131 mg/dL (high) [1]", "Glucose Fasting")
+    assert not guard._words_in_a_sentence("glucose was checked. Fasting is needed.", "Glucose Fasting")

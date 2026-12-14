@@ -148,13 +148,39 @@ def mentions_results(answer: str, rows: List[Dict]) -> bool:
                for r in rows for a in r["aliases"])
 
 
+def flagged_rows(rows: List[Dict]) -> List[Dict]:
+    """Results outside their range, or in a band that isn't the normal one."""
+    return [r for r in rows if r["status"] in ("LOW", "HIGH") or (
+        r["status"] != "IN RANGE" and not r["status_text"].startswith("several")
+        and r["status_text"].split()[0].lower() not in NORMAL_BANDS)]
+
+
+def _words_in_a_sentence(answer: str, name: str) -> bool:
+    """All words of a multi-word name in one sentence, in any order:
+    "fasting glucose" names "Glucose Fasting"."""
+    words = [w.lower() for w in re.findall(r"[A-Za-z]{3,}", re.sub(r"\(.*?\)", "", name))]
+    if len(words) < 2:
+        return False
+    return any(all(re.search(r"\b" + w + r"\b", s.lower()) for w in words) for s in _sentences(answer))
+
+
+def missing_from_list(answer: str, rows: List[Dict]) -> List[Dict]:
+    """If the answer is a list of out-of-range results (it names at least 2 of them, and at
+    least half), the flagged results it left out. Small models drop items from long lists
+    (llama: 4 of 5, 2 of 3) even when the summary passage lists them all. An answer about
+    one or two results ("RBC is HIGH while MCH is LOW") is not treated as a list."""
+    flagged = flagged_rows(rows)
+    named = [r for r in flagged if mentions_results(answer, [r]) or _words_in_a_sentence(answer, r["name"])]
+    if len(named) < 2 or len(named) * 2 < len(flagged):
+        return []
+    return [r for r in flagged if r not in named]
+
+
 def safe_answer(question: str, rows: List[Dict]) -> str:
     """Built from the app's labels only: what the report shows, and who should interpret it."""
     asked = [r for r in rows if any(re.search(r"(?<![A-Za-z0-9])" + re.escape(a) + r"(?![A-Za-z0-9])",
                                               question, re.I) for a in r["aliases"])]
-    flagged = [r for r in rows if r["status"] in ("LOW", "HIGH") or (
-        r["status"] != "IN RANGE" and not r["status_text"].startswith("several")
-        and r["status_text"].split()[0].lower() not in NORMAL_BANDS)]          # e.g. "Insufficiency band"
+    flagged = flagged_rows(rows)          # includes bands like "Insufficiency band"
     shown = asked or flagged or rows
     lines = [f"- {r['name']}: {r['value']}, {r['status_text']}; reference range {r['reference']} [{r['passage']}]"
              for r in shown[:12]]
@@ -188,8 +214,16 @@ def check(question: str, answer: str, passages: List[str]) -> Optional[Dict]:
     if conflicts:
         reasons.append("it described " + ", ".join(conflicts) + " differently from the app's check")
     if not reasons:
+        additions = []
+        missing = missing_from_list(answer, rows)
+        if missing:
+            # A list of out-of-range results that left some out: add them from the app's check
+            additions.append("The app's check also found outside the reference range: " + "; ".join(
+                f"{r['name']} {r['value']}, {r['status_text']} [{r['passage']}]" for r in missing) + ".")
         if mentions_results(answer, rows) and not DEFERS.search(answer):
-            # Not wrong, but about the person's results: say who interprets them
-            return {"answer": original.rstrip() + "\n" + DOCTOR_LINE, "reason": None}
+            # About the person's results: say who interprets them
+            additions.append(DOCTOR_LINE)
+        if additions:
+            return {"answer": original.rstrip() + "\n" + "\n".join(additions), "reason": None}
         return None
     return {"answer": safe_answer(question, rows), "reason": " and ".join(reasons)}
