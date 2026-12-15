@@ -28,9 +28,7 @@ import time
 from datetime import datetime
 
 from src.evaluation.benchmark import OUT_DIR, load_questions, run
-from src.retrieval.retriever import LEGACY_EMBEDDING_MODEL
-
-BGE_INSTRUCTION = "Represent this sentence for searching relevant passages: "
+from src.retrieval.retriever import BGE_INSTRUCTION, LEGACY_EMBEDDING_MODEL
 
 # (label, model, instruction in front of questions, note). "" = no instruction.
 CANDIDATES = [

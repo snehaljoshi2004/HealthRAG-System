@@ -28,10 +28,12 @@ def test_recorded_model_must_match(tmp_path):
         check_index_model(folder, LEGACY_EMBEDDING_MODEL)
 
 
-def test_bge_gets_its_question_instruction(monkeypatch):
-    from src.retrieval.retriever import query_instruction
+def test_question_instruction_is_off_unless_set(monkeypatch):
+    # off by default: measured, it made no difference (Dec 15, compare_embeddings)
+    from src.retrieval.retriever import BGE_INSTRUCTION, query_instruction
     monkeypatch.delenv("EMBEDDING_QUERY_INSTRUCTION", raising=False)
-    assert query_instruction("BAAI/bge-small-en-v1.5").startswith("Represent this sentence")
-    assert query_instruction(LEGACY_EMBEDDING_MODEL) == ""
+    assert query_instruction("BAAI/bge-small-en-v1.5") == ""
+    monkeypatch.setenv("EMBEDDING_QUERY_INSTRUCTION", BGE_INSTRUCTION)
+    assert query_instruction("BAAI/bge-small-en-v1.5") == BGE_INSTRUCTION
     monkeypatch.setenv("EMBEDDING_QUERY_INSTRUCTION", "none")
     assert query_instruction("BAAI/bge-small-en-v1.5") == ""

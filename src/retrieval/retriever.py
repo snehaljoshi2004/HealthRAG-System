@@ -50,18 +50,16 @@ RERANKER_MODEL = "cross-encoder/ms-marco-MiniLM-L-6-v2"
 
 
 # Some models are trained to see an instruction in front of a search question (not in
-# front of the passages). The bge model card recommends this one for short questions
-# searching longer passages. EMBEDDING_QUERY_INSTRUCTION overrides it; "none" turns it off.
-QUERY_INSTRUCTIONS = {
-    "BAAI/bge-small-en-v1.5": "Represent this sentence for searching relevant passages: ",
-}
+# front of the passages); the bge model card recommends BGE_INSTRUCTION. It is off by
+# default: measured with src/evaluation/compare_embeddings.py it changed the benchmark by
+# at most one question out of 80, and all other results were measured without it.
+# EMBEDDING_QUERY_INSTRUCTION turns it on.
+BGE_INSTRUCTION = "Represent this sentence for searching relevant passages: "
 
 
 def query_instruction(model_name: str) -> str:
-    setting = os.getenv("EMBEDDING_QUERY_INSTRUCTION")
-    if setting is not None:
-        return "" if setting.strip().lower() == "none" else setting
-    return QUERY_INSTRUCTIONS.get(model_name, "")
+    setting = os.getenv("EMBEDDING_QUERY_INSTRUCTION", "")
+    return "" if setting.strip().lower() in ("", "none") else setting
 
 
 def load_embeddings(model_name: str = EMBEDDING_MODEL, device: str = None,
