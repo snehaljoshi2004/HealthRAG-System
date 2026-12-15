@@ -184,10 +184,10 @@ def results():
     # Format passages for display
     formatted_results = []
     for s in result['sources']:
-        # 0 to 1: the reranker's relevance, or (reranker off) similarity to the question,
-        # which sits higher for any medical text, so its bands are higher
+        # 0 to 1: the reranker's relevance, or (reranker off) the match score: above 0.5
+        # only when both keyword and meaning search found the passage
         score = s['score']
-        high, medium = (0.7, 0.3) if retriever.use_reranker else (0.8, 0.65)
+        high, medium = (0.7, 0.3) if retriever.use_reranker else (0.5, 0.4)
         if score > high:
             score_class = "score-high"
         elif score > medium:
@@ -213,7 +213,10 @@ def results():
                          guarded=result.get('guarded'),
                          model=result['model'],
                          results=formatted_results,
-                         result_count=len(formatted_results))
+                         result_count=len(formatted_results),
+                         score_help=("Relevance from the reranker (0-1)" if retriever.use_reranker else
+                                     "Match score (0-1): how highly keyword search and meaning search both "
+                                     "ranked this passage. Above 0.5 means both searches found it."))
 
 @app.route('/evaluate', methods=['GET'])
 def evaluate():

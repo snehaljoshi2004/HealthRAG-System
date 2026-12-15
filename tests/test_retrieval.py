@@ -29,10 +29,6 @@ def make_retriever(bm25_scores=(1.0, 0.0, 3.0, 2.0)):
     r.cross_encoder = types.SimpleNamespace(
         predict=lambda pairs, show_progress_bar=False: [prefs[text] for _, text in pairs]
     )
-    # Embeddings: 2-d unit vectors, so similarity to the question [1, 0] is the first number
-    vectors = {"alpha": [0.6, 0.8], "bravo": [1.0, 0.0], "charlie": [0.8, 0.6], "delta": [0.0, 1.0]}
-    r.embeddings = types.SimpleNamespace(embed_query=lambda q: [1.0, 0.0],
-                                         embed_documents=lambda texts: [vectors[t] for t in texts])
     r.use_reranker = False
     return r
 
@@ -86,10 +82,15 @@ def test_retrieve_without_reranker_uses_rrf_order():
     assert {doc.metadata["source_file"] for doc, _ in results} == {"A", "C"}
 
 
-def test_without_reranker_the_score_is_similarity_to_the_question():
-    results = dict((doc.metadata["source_file"], score)
-                   for doc, score in make_retriever().retrieve("question", k=2))   # reranker off by default
-    assert results == {"A": 0.6, "C": 0.8}
+def test_without_reranker_the_score_is_the_match_score_that_ordered_them():
+    results = make_retriever().retrieve("question", k=4)          # reranker off by default
+    scores = [score for _, score in results]
+    assert scores == sorted(scores, reverse=True)                 # never disagrees with the order
+    by_name = {doc.metadata["source_file"]: score for doc, score in results}
+    assert by_name["A"] > 0.5 and by_name["C"] > 0.5              # found by both searches
+    assert by_name["B"] <= 0.5 and by_name["D"] <= 0.5            # found by one search only
+    best = make_retriever()
+    assert best.match_score({"rrf_score": 2 / 61}) == 1.0          # first in both searches
 
 
 def test_reranker_is_used_when_turned_on():

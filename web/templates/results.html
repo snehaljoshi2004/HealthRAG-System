@@ -77,7 +77,7 @@
                         <i class="fas fa-quote-right me-1"></i>Cited in answer
                     </span>
                 {% endif %}
-                <span class="badge {{ result.score_class }}">Score: {{ result.score }}</span>
+                <span class="badge {{ result.score_class }}" title="{{ score_help }}">Score: {{ result.score }}</span>
                 {% if result.is_uploaded %}
                     <span class="badge" style="background:var(--accent-light);color:var(--accent);">
                         <i class="fas fa-upload me-1"></i>Uploaded

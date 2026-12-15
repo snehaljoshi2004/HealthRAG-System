@@ -49,11 +49,33 @@ USE_RERANKER = os.getenv("USE_RERANKER", "0") == "1"
 RERANKER_MODEL = "cross-encoder/ms-marco-MiniLM-L-6-v2"
 
 
-def load_embeddings(model_name: str = EMBEDDING_MODEL, device: str = None) -> HuggingFaceEmbeddings:
+# Some models are trained to see an instruction in front of a search question (not in
+# front of the passages). The bge model card recommends this one for short questions
+# searching longer passages. EMBEDDING_QUERY_INSTRUCTION overrides it; "none" turns it off.
+QUERY_INSTRUCTIONS = {
+    "BAAI/bge-small-en-v1.5": "Represent this sentence for searching relevant passages: ",
+}
+
+
+def query_instruction(model_name: str) -> str:
+    setting = os.getenv("EMBEDDING_QUERY_INSTRUCTION")
+    if setting is not None:
+        return "" if setting.strip().lower() == "none" else setting
+    return QUERY_INSTRUCTIONS.get(model_name, "")
+
+
+def load_embeddings(model_name: str = EMBEDDING_MODEL, device: str = None,
+                    instruction: str = None) -> HuggingFaceEmbeddings:
+    """instruction: put in front of questions only. None = the model's usual one (see above).
+    Passages are embedded without it, so changing it doesn't need a new index."""
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
-    logger.info(f"Loading embedding model {model_name} on {device}...")
+    instruction = query_instruction(model_name) if instruction is None else instruction
+    logger.info(f"Loading embedding model {model_name} on {device}"
+                + (f" (question instruction: {instruction.strip()!r})" if instruction else "") + "...")
+    query_kwargs = {"normalize_embeddings": True, "prompt": instruction} if instruction else {}
     return HuggingFaceEmbeddings(model_name=model_name, model_kwargs={"device": device},
-                                 encode_kwargs={"normalize_embeddings": True})
+                                 encode_kwargs={"normalize_embeddings": True},
+                                 query_encode_kwargs=query_kwargs)
 
 
 def write_index_model(persist_directory: str, model_name: str) -> None:
@@ -297,30 +319,27 @@ class HybridRetriever:
         best = np.argsort(relevance)[::-1][:top_k]
         return [(candidates[i]['document'], float(relevance[i])) for i in best]
     
-    def similarity(self, query: str, texts: List[str]) -> List[float]:
-        """Cosine similarity (0-1) between the question and each passage, from the
-        embedding model. Shown as the score when the reranker is off: unlike RRF
-        scores, it means the same for a passage found by BM25 or by vector search."""
-        if not texts:
-            return []
-        q = np.asarray(self.embeddings.embed_query(query), dtype=float)
-        d = np.asarray(self.embeddings.embed_documents(texts), dtype=float)
-        return [float(s) for s in np.clip(d @ q, 0.0, 1.0)]     # vectors are normalized
+    def match_score(self, candidate: Dict) -> float:
+        """The score shown when the reranker is off: the RRF score that ordered the
+        passages, scaled to 0-1 (1 = ranked first by both keyword and meaning search).
+        A passage found by only one search scores at most 0.5, so the score says how
+        strongly the two searches agree. (Similarity from the meaning search alone was
+        tried first, but it can disagree with the order: for the Babinski question the
+        right passage, ranked first, had the lowest similarity.)"""
+        return candidate['rrf_score'] / (2.0 / (self.RRF_K + 1))
 
     def retrieve(self, query: str, k: int = 5, use_reranker: bool = None) -> List[Tuple[Document, float]]:
         """
         Complete retrieval pipeline:
         1. Hybrid search: 4k candidates from each method, merged with RRF
         2. With the reranker on: rerank the candidates with the cross-encoder, keep the top k.
-           Off (the default): keep the top k by RRF, scored by similarity to the question.
+           Off (the default): keep the top k by RRF, with their match score (see match_score).
         """
         use_reranker = self.use_reranker if use_reranker is None else use_reranker
         candidates = self.hybrid_search(query, k=k * 4)
         
         if not use_reranker:
-            top = candidates[:k]
-            scores = self.similarity(query, [c['text'] for c in top])
-            return [(c['document'], s) for c, s in zip(top, scores)]
+            return [(c['document'], self.match_score(c)) for c in candidates[:k]]
         
         if self.cross_encoder is None:          # turned on for this call only (benchmark)
             self.cross_encoder = CrossEncoder(RERANKER_MODEL, device=self.device)

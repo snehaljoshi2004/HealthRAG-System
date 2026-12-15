@@ -26,3 +26,12 @@ def test_recorded_model_must_match(tmp_path):
     check_index_model(folder, "BAAI/bge-small-en-v1.5")
     with pytest.raises(RuntimeError, match="python -m src.ingestion.ingestion"):
         check_index_model(folder, LEGACY_EMBEDDING_MODEL)
+
+
+def test_bge_gets_its_question_instruction(monkeypatch):
+    from src.retrieval.retriever import query_instruction
+    monkeypatch.delenv("EMBEDDING_QUERY_INSTRUCTION", raising=False)
+    assert query_instruction("BAAI/bge-small-en-v1.5").startswith("Represent this sentence")
+    assert query_instruction(LEGACY_EMBEDDING_MODEL) == ""
+    monkeypatch.setenv("EMBEDDING_QUERY_INSTRUCTION", "none")
+    assert query_instruction("BAAI/bge-small-en-v1.5") == ""
