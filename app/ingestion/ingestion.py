@@ -7,11 +7,11 @@ from typing import List
 from langchain_community.document_loaders import TextLoader
 from pypdf import PdfReader
 from app.ingestion import lab_values
-from app.paths import CHROMA_DIR, RAW_DIR, UPLOADS_DIR
+from app.paths import BM25_PATH, CHROMA_DIR, RAW_DIR, UPLOADS_DIR
 from langchain.text_splitter import RecursiveCharacterTextSplitter
 from langchain.schema import Document
 from app.retrieval.retriever import EMBEDDING_MODEL, load_embeddings, write_index_model
-from langchain_community.vectorstores import Chroma
+from langchain_chroma import Chroma
 import tiktoken
 from pathlib import Path
 import logging
@@ -259,21 +259,20 @@ class HealthcareDocumentIngestor:
         
         logger.info(f"Ingesting {len(chunks)} chunks into ChromaDB")
         
-        # Create vectorstore
+        # Create vectorstore (ChromaDB saves to disk by itself)
         vectorstore = Chroma.from_documents(
             documents=chunks,
             embedding=self.embeddings,
             persist_directory=self.persist_directory
         )
         
-        # Persist to disk, and record which model built the index
-        vectorstore.persist()
+        # Record which model built the index
         write_index_model(self.persist_directory, self.embedding_model)
         logger.info(f"✅ Successfully stored embeddings in {self.persist_directory} ({self.embedding_model})")
         
         return vectorstore
     
-    def clear_index(self, bm25_index_path: str = "./bm25_index.pkl"):
+    def clear_index(self, bm25_index_path: str = str(BM25_PATH)):
         """Delete the stored index and the BM25 file, so a re-run rebuilds
         the index from scratch instead of adding a second copy of everything."""
         if os.path.exists(self.persist_directory):

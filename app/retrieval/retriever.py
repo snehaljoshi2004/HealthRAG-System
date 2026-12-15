@@ -5,7 +5,7 @@ import re
 import numpy as np
 from typing import Dict, List, Tuple
 from rank_bm25 import BM25Okapi
-from langchain_community.vectorstores import Chroma
+from langchain_chroma import Chroma
 from langchain_huggingface import HuggingFaceEmbeddings
 from langchain.schema import Document  # Add this import
 from sentence_transformers import CrossEncoder
