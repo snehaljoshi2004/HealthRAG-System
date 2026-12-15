@@ -9,12 +9,11 @@ venv/
 # Generated indexes (rebuilt by the setup steps in README)
 chroma_db/
 bm25_index.pkl
-models/*.pkl
 
-# Evaluation runs: keep only the benchmark summary (cited in README)
-eval_results/*
-!eval_results/benchmark_summary.json
-!eval_results/embedding_comparison.json
+# Evaluation runs: keep only the summaries cited in the README
+app/evaluation/results/*
+!app/evaluation/results/benchmark_summary.json
+!app/evaluation/results/embedding_comparison.json
 
 # Editor and OS files
 .vscode/
@@ -23,4 +22,4 @@ eval_results/*
 Thumbs.db
 
 # Files uploaded through the web app (kept locally so re-ingestion includes them)
-data/uploads/
+app/data/uploads/

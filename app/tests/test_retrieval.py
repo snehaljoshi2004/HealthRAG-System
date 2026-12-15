@@ -1,0 +1,241 @@
+"""Search: hybrid search and rank fusion, the BM25 tokenizer, and the embedding model setting."""
+from langchain.schema import Document
+from rank_bm25 import BM25Okapi
+import numpy as np
+import pytest
+import pickle
+import types
+from app.retrieval.retriever import (DEFAULT_EMBEDDING_MODEL, LEGACY_EMBEDDING_MODEL, check_index_model, index_model,
+                                     write_index_model)
+from app.retrieval.retriever import HybridRetriever
+
+
+# ============================================================================
+# Tests for hybrid search (RRF), reranking and adding documents
+# A small fake retriever stands in for ChromaDB, BM25 and the cross-encoder,
+# so these run in seconds without loading any models.
+# ============================================================================
+
+TEXTS = {"A": "alpha", "B": "bravo", "C": "charlie", "D": "delta"}
+
+
+def make_retriever(bm25_scores=(1.0, 0.0, 3.0, 2.0)):
+    """Fake index of 4 chunks. Vector search returns A, B, C (in that order).
+    BM25 scores give the order C, D, A; B has no matching words."""
+    r = HybridRetriever.__new__(HybridRetriever)  # skip __init__ (no models)
+    r.vectorstore = types.SimpleNamespace(
+        similarity_search_with_score=lambda q, k: [
+            (Document(page_content=TEXTS[x], metadata={"source_file": x}), 0.1) for x in "ABC"
+        ][:k]
+    )
+    r.chunks = [{"text": TEXTS[x], "metadata": {"source_file": x}} for x in "ABCD"]
+    r.bm25 = types.SimpleNamespace(get_scores=lambda tokens: np.array(bm25_scores))
+    # Cross-encoder prefers D, then B, then A, then C
+    prefs = {"alpha": -2.0, "bravo": 1.0, "charlie": -5.0, "delta": 4.0}
+    r.cross_encoder = types.SimpleNamespace(
+        predict=lambda pairs, show_progress_bar=False: [prefs[text] for _, text in pairs]
+    )
+    r.use_reranker = False
+    return r
+
+
+def names(candidates):
+    return [c["document"].metadata["source_file"] for c in candidates]
+
+
+def test_rrf_ranks_chunks_found_by_both_searches_first():
+    candidates = make_retriever().hybrid_search("question", k=3)
+    # A and C are in both lists, B and D in only one
+    assert set(names(candidates)[:2]) == {"A", "C"}
+    assert set(names(candidates)[2:]) == {"B", "D"}
+
+
+def test_rrf_records_rank_in_each_list():
+    candidates = {c["document"].metadata["source_file"]: c
+                  for c in make_retriever().hybrid_search("question", k=3)}
+    assert (candidates["A"]["vector_rank"], candidates["A"]["bm25_rank"]) == (1, 3)
+    assert (candidates["B"]["vector_rank"], candidates["B"]["bm25_rank"]) == (2, None)
+    assert (candidates["D"]["vector_rank"], candidates["D"]["bm25_rank"]) == (None, 2)
+
+
+def test_rrf_score_formula():
+    candidates = {c["document"].metadata["source_file"]: c
+                  for c in make_retriever().hybrid_search("question", k=3)}
+    assert candidates["A"]["rrf_score"] == 1 / (60 + 1) + 1 / (60 + 3)
+    assert candidates["D"]["rrf_score"] == 1 / (60 + 2)
+
+
+def test_bm25_chunks_with_zero_score_are_not_candidates():
+    # Only C matches any query word
+    candidates = make_retriever(bm25_scores=(0.0, 0.0, 3.0, 0.0)).hybrid_search("question", k=3)
+    assert "D" not in names(candidates)
+
+
+def test_rerank_orders_by_cross_encoder_only():
+    r = make_retriever()
+    results = r.rerank("question", r.hybrid_search("question", k=3), top_k=3)
+    assert [doc.metadata["source_file"] for doc, _ in results] == ["D", "B", "A"]
+
+
+def test_rerank_scores_are_between_0_and_1():
+    r = make_retriever()
+    for _, score in r.rerank("question", r.hybrid_search("question", k=3), top_k=4):
+        assert 0 < score < 1
+
+
+def test_retrieve_without_reranker_uses_rrf_order():
+    results = make_retriever().retrieve("question", k=2, use_reranker=False)
+    assert {doc.metadata["source_file"] for doc, _ in results} == {"A", "C"}
+
+
+def test_without_reranker_the_score_is_the_match_score_that_ordered_them():
+    results = make_retriever().retrieve("question", k=4)          # reranker off by default
+    scores = [score for _, score in results]
+    assert scores == sorted(scores, reverse=True)                 # never disagrees with the order
+    by_name = {doc.metadata["source_file"]: score for doc, score in results}
+    assert by_name["A"] > 0.5 and by_name["C"] > 0.5              # found by both searches
+    assert by_name["B"] <= 0.5 and by_name["D"] <= 0.5            # found by one search only
+    best = make_retriever()
+    assert best.match_score({"rrf_score": 2 / 61}) == 1.0          # first in both searches
+
+
+def test_reranker_is_used_when_turned_on():
+    r = make_retriever()
+    r.use_reranker = True
+    assert [doc.metadata["source_file"] for doc, _ in r.retrieve("question", k=3)] == ["D", "B", "A"]
+
+
+def test_add_documents_skips_chunks_already_indexed():
+    r = make_retriever()
+    added = []
+    r.vectorstore.add_documents = lambda docs: added.extend(docs)
+    r._build_bm25 = lambda: (r.chunks + [{"text": d.page_content, "metadata": {}} for d in added], r.bm25)
+
+    new = r.add_documents([Document(page_content="alpha"), Document(page_content="echo"),
+                           Document(page_content="echo")])
+    assert new == 1                       # "alpha" exists, second "echo" is a repeat
+    assert [d.page_content for d in added] == ["echo"]
+    assert len(r.chunks) == 5             # BM25 rebuilt to include the new chunk
+
+
+# ============================================================================
+# Tests for the BM25 tokenizer: punctuation must not stop words from matching
+# ============================================================================
+
+tokenize = HybridRetriever._tokenize.__get__(HybridRetriever.__new__(HybridRetriever))
+
+
+def test_question_mark_is_not_part_of_the_word():
+    assert tokenize("Symptoms of ALS?") == ["symptoms", "als"]
+
+
+def test_brackets_commas_and_full_stops_are_removed():
+    assert tokenize("sclerosis (ALS), disease.") == ["sclerosis", "als", "disease"]
+
+
+def test_stopwords_and_single_characters_are_dropped():
+    # "A." is an answer option; "what", "is", "the", "of" match almost every chunk
+    assert tokenize("What is the cause of ALS? A. genetics") == ["cause", "als", "genetics"]
+
+
+def test_numbers_and_medical_terms_are_kept():
+    # Known trade-off: single digits (the "2" in "type 2") are dropped with single letters
+    assert tokenize("HbA1c of 48 in type 2 diabetes") == ["hba1c", "48", "type", "diabetes"]
+
+
+def test_bm25_matches_word_next_to_punctuation():
+    # At least 3 documents: with only 2, BM25 gives every word an IDF of 0
+    docs = ["Amyotrophic lateral sclerosis (ALS) affects motor neurons.",
+            "Diabetes is diagnosed with HbA1c.",
+            "Lyme disease can cause facial palsy.",
+            "Heart failure is treated with sacubitril."]
+    bm25 = BM25Okapi([tokenize(d) for d in docs])
+    scores = bm25.get_scores(tokenize("What is ALS?"))
+    assert scores[0] > scores[1]
+
+
+# ---------- Saved BM25 index from the old tokenizer ----------
+
+
+from app.retrieval.retriever import BM25_FORMAT
+
+
+def retriever_with_saved_index(tmp_path, saved, chunks_in_chroma):
+    path = tmp_path / "bm25_index.pkl"
+    with open(path, "wb") as f:
+        pickle.dump(saved, f)
+    r = HybridRetriever.__new__(HybridRetriever)
+    r.bm25_index_path = str(path)
+    r.vectorstore = types.SimpleNamespace(get=lambda include=None: {"ids": list(range(chunks_in_chroma))})
+    r._build_bm25 = lambda: ("rebuilt", "rebuilt")
+    return r
+
+
+def test_old_format_index_is_rebuilt(tmp_path):
+    # Before BM25_FORMAT, the file held a plain (chunks, bm25) tuple
+    r = retriever_with_saved_index(tmp_path, ([{"text": "a"}], "old-bm25"), chunks_in_chroma=1)
+    assert r._load_or_create_bm25() == ("rebuilt", "rebuilt")
+
+
+def test_current_format_index_is_loaded(tmp_path):
+    saved = {"format": BM25_FORMAT, "chunks": [{"text": "a"}], "bm25": "saved-bm25"}
+    r = retriever_with_saved_index(tmp_path, saved, chunks_in_chroma=1)
+    assert r._load_or_create_bm25() == ([{"text": "a"}], "saved-bm25")
+
+
+def test_index_with_wrong_chunk_count_is_rebuilt(tmp_path):
+    saved = {"format": BM25_FORMAT, "chunks": [{"text": "a"}], "bm25": "saved-bm25"}
+    r = retriever_with_saved_index(tmp_path, saved, chunks_in_chroma=5)
+    assert r._load_or_create_bm25() == ("rebuilt", "rebuilt")
+
+
+# ============================================================================
+# The index must be searched with the model that built it: a mismatch gives
+# meaningless results without any error, so the app refuses to start instead.
+# ============================================================================
+
+def test_no_index_yet(tmp_path):
+    assert index_model(str(tmp_path / "chroma_db")) is None
+    check_index_model(str(tmp_path / "chroma_db"), "BAAI/bge-small-en-v1.5")      # nothing to compare
+
+
+def test_index_from_before_the_record_was_biobert(tmp_path):
+    folder = tmp_path / "chroma_db"
+    folder.mkdir()
+    assert index_model(str(folder)) == LEGACY_EMBEDDING_MODEL
+    check_index_model(str(folder), LEGACY_EMBEDDING_MODEL)
+    with pytest.raises(RuntimeError, match="was built with pritamdeka"):
+        check_index_model(str(folder), DEFAULT_EMBEDDING_MODEL)       # the new default needs a rebuild
+
+
+def test_recorded_model_must_match(tmp_path):
+    folder = str(tmp_path / "chroma_db")
+    write_index_model(folder, "BAAI/bge-small-en-v1.5")
+    assert index_model(folder) == "BAAI/bge-small-en-v1.5"
+    check_index_model(folder, "BAAI/bge-small-en-v1.5")
+    with pytest.raises(RuntimeError, match="python -m app.ingestion.ingestion"):
+        check_index_model(folder, LEGACY_EMBEDDING_MODEL)
+
+
+def test_question_instruction_is_off_unless_set(monkeypatch):
+    # off by default: measured, it made no difference (Dec 15, compare_embeddings)
+    from app.retrieval.retriever import BGE_INSTRUCTION, query_instruction
+    monkeypatch.delenv("EMBEDDING_QUERY_INSTRUCTION", raising=False)
+    assert query_instruction("BAAI/bge-small-en-v1.5") == ""
+    monkeypatch.setenv("EMBEDDING_QUERY_INSTRUCTION", BGE_INSTRUCTION)
+    assert query_instruction("BAAI/bge-small-en-v1.5") == BGE_INSTRUCTION
+    monkeypatch.setenv("EMBEDDING_QUERY_INSTRUCTION", "none")
+    assert query_instruction("BAAI/bge-small-en-v1.5") == ""
+
+
+def test_comparison_runs_are_merged_not_overwritten(tmp_path, monkeypatch):
+    # A run with --only used to erase the results of the other models (Dec 15)
+    import json
+    from app.evaluation import compare_embeddings
+    monkeypatch.setattr(compare_embeddings, "OUT_DIR", tmp_path)
+    first = [{"label": "BioBERT", "model": "x", "modes": {}}, {"label": "bge-small", "model": "y", "modes": {"v": 1}}]
+    compare_embeddings.save_results(first, 5, 80)
+    compare_embeddings.save_results([{"label": "bge-small", "model": "y", "modes": {"v": 2}}], 5, 80)
+    saved = json.loads((tmp_path / "embedding_comparison.json").read_text())["results"]
+    assert [r["label"] for r in saved] == ["BioBERT", "bge-small"]
+    assert saved[1]["modes"] == {"v": 2}

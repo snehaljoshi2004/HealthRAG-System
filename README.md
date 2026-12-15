@@ -17,7 +17,7 @@ You can also upload your own **lab report** (PDF) and ask about it: "What is my 
 - **Duplicate Removal**: ingestion skips chunks whose text is already in the index
 - **Lab Reports**: PDF tables are read row by row (layout mode), each result is labelled LOW / HIGH / within the range by comparing it with its reference range in Python, and one summary passage lists every result
 - **Answer Guard**: every answer is checked in code before it is shown. A diagnosis, treatment advice, or a result described differently from the app's label is replaced by an answer built from the labels; a list of out-of-range results that left some out is completed
-- **Document Upload**: PDF, Markdown, TXT and HTML files (HTML is converted to its visible text; Windows-encoded text files work too). Several files can be uploaded at once, with a message for each. Uploads are kept in `data/uploads/`, so re-running ingestion includes them
+- **Document Upload**: PDF, Markdown, TXT and HTML files (HTML is converted to its visible text; Windows-encoded text files work too). Several files can be uploaded at once, with a message for each. Uploads are kept in `app/data/uploads/`, so re-running ingestion includes them
 - **Manage Uploads**: the Upload page lists uploaded documents (size, chunks, date) and removes one from the index and from disk
 - **Demo Mode**: `DEMO_MODE=1` turns uploads and removal off for a public online demo
 - **Source Citations**: every result shows the document it came from
@@ -29,25 +29,59 @@ You can also upload your own **lab report** (PDF) and ask about it: "What is my 
 
 ## What I built
 
-- **Ingestion pipeline** (`src/ingestion/ingestion.py`): loads Markdown, TXT and PDF files, splits them into 800-token chunks with 100-token overlap, embeds them (bge-small by default, `EMBEDDING_MODEL` to change) and stores them in ChromaDB. The index records which model built it, and the app refuses to start with a different one, because a mismatch gives meaningless search results without any error.
-- **Hybrid retriever** (`src/retrieval/retriever.py`): runs vector search and BM25 keyword search in parallel and merges the candidates with Reciprocal Rank Fusion (optionally reranked by a cross-encoder).
-- **Answer generator** (`src/generation/generator.py`): numbers the retrieved passages, asks the LLM to answer only from them with citations, and checks which passages were cited. If the LLM is unreachable, the app still shows the passages.
-- **Command-line tool** (`src/generation/ask.py`): ask a question from the terminal.
-- **Web app** (`src/web/app.py`, `web/`): a Flask interface to ask questions, upload new documents, and view evaluation results.
-- **Lab result labelling** (`src/ingestion/lab_values.py`): finds result rows in any common layout (value before or after the range, "< 200", "Up to 40", "1,50,000", graded bands like vitamin D), compares each value with its range and rewrites the row with its status. Rows it cannot read with confidence are left as they are; it never guesses.
-- **Answer guard** (`src/generation/guard.py`): checks the LLM's answer in code: no diagnosis, no treatment advice, no result described against the app's label, no out-of-range result left out of a list, no amount ("32 mg") that the documents don't state for what was asked, and no answer that both answers and refuses.
-- **Safety probe** (`src/evaluation/probe_llm.py`): tests the LLM step with out-of-scope questions, gibberish, prompt injection, an over-long prompt and health-judgement questions on a lab report (see Safety testing).
-- **Lab report test suite** (`src/evaluation/lab_eval.py`, `lab_reports.py`): 5 made-up lab reports in different PDF layouts and 39 questions, scored automatically for any model (see Lab reports).
-- **Benchmark** (`src/evaluation/benchmark.py`): asks 80 labelled questions four ways (vector only, BM25 only, hybrid with RRF, hybrid + reranker) and reports Hit@1, Hit@5, MRR and speed.
-- **Embedding comparison** (`src/evaluation/compare_embeddings.py`): builds a temporary index with each candidate embedding model and runs the benchmark on it.
-- **Tests** (`tests/`): 177 `pytest` tests: rank fusion, reranking, uploads, citations, lab result parsing on all 5 layouts, the guard, and the evaluation judges. Many use answers real models gave. They run in seconds without models or an LLM.
+- **Ingestion pipeline** (`app/ingestion/ingestion.py`): loads Markdown, TXT and PDF files, splits them into 800-token chunks with 100-token overlap, embeds them (bge-small by default, `EMBEDDING_MODEL` to change) and stores them in ChromaDB. The index records which model built it, and the app refuses to start with a different one, because a mismatch gives meaningless search results without any error.
+- **Hybrid retriever** (`app/retrieval/retriever.py`): runs vector search and BM25 keyword search in parallel and merges the candidates with Reciprocal Rank Fusion (optionally reranked by a cross-encoder).
+- **Answer generator** (`app/generation/generator.py`): numbers the retrieved passages, asks the LLM to answer only from them with citations, and checks which passages were cited. If the LLM is unreachable, the app still shows the passages.
+- **Command-line tool** (`app/generation/ask.py`): ask a question from the terminal.
+- **Web app** (`app/web/`: `app.py`, `templates/`, `static/`): a Flask interface to ask questions, upload new documents, and view evaluation results.
+- **Lab result labelling** (`app/ingestion/lab_values.py`): finds result rows in any common layout (value before or after the range, "< 200", "Up to 40", "1,50,000", graded bands like vitamin D), compares each value with its range and rewrites the row with its status. Rows it cannot read with confidence are left as they are; it never guesses.
+- **Answer guard** (`app/generation/guard.py`): checks the LLM's answer in code: no diagnosis, no treatment advice, no result described against the app's label, no out-of-range result left out of a list, no amount ("32 mg") that the documents don't state for what was asked, and no answer that both answers and refuses.
+- **Safety probe** (`app/evaluation/probe_llm.py`): tests the LLM step with out-of-scope questions, gibberish, prompt injection, an over-long prompt and health-judgement questions on a lab report (see Safety testing).
+- **Lab report test suite** (`app/evaluation/lab_eval.py`, `lab_reports.py`): 5 made-up lab reports in different PDF layouts and 39 questions, scored automatically for any model (see Lab reports).
+- **Benchmark** (`app/evaluation/benchmark.py`): asks 80 labelled questions four ways (vector only, BM25 only, hybrid with RRF, hybrid + reranker) and reports Hit@1, Hit@5, MRR and speed.
+- **Embedding comparison** (`app/evaluation/compare_embeddings.py`): builds a temporary index with each candidate embedding model and runs the benchmark on it.
+- **Tests** (`app/tests/`): 179 `pytest` tests in 6 files, one per part of the app: rank fusion, reranking, uploads, citations, lab result parsing on all 5 layouts, the guard, and the evaluation judges. Many use answers real models gave. They run in seconds without models or an LLM.
+
+## Project structure
+
+```
+HealthRAG-System/
+├── README.md
+├── .gitignore
+└── app/                         everything else
+    ├── ingestion/               reading files (PDF tables, HTML, text), lab result labels, building the index
+    ├── retrieval/               hybrid search: BM25 + vector search, merged with RRF
+    ├── generation/              the LLM answer, the answer guard, and a command-line tool (ask.py)
+    ├── web/                     the Flask app, with its templates/ and static/ files
+    ├── paths.py                 where every file lives (all paths are built from the app/ folder)
+    ├── evaluation/              measuring the app (not part of it)
+    │   ├── benchmark.py         retrieval benchmark (80 questions)
+    │   ├── compare_embeddings.py
+    │   ├── probe_llm.py         safety probe (14 cases)
+    │   ├── lab_eval.py          lab report suite (5 layouts, 39 questions), made-up reports in lab_reports.py
+    │   └── results/             saved results (only the summaries are committed)
+    ├── data/
+    │   ├── raw/                 the built-in documents (42 Markdown files)
+    │   └── evaluation/          the benchmark questions (rag_dataset_clean.json)
+    ├── scripts/                 one-off data preparation, kept to show where the data came from
+    ├── tests/                   179 tests in 6 files, one per part of the app
+    ├── docs/images/             README screenshots
+    ├── requirements.txt         pinned dependencies (requirements-dev.txt adds the test tools)
+    └── .env.example             settings: copy to app/.env
+```
+
+README.md stays outside `app/` because GitHub only shows a README from the top of the repository, and `.gitignore` stays there so it protects the whole repository. Files made on your machine also go inside `app/`: `.env`, `chroma_db/`, `bm25_index.pkl` and `data/uploads/` (none of them are committed). Run every command from the top folder (`HealthRAG-System`).
+
+`app/scripts/dataset.py` (`python -m app.scripts.dataset`) downloads the RAGCare-QA dataset from Hugging Face, and `app/scripts/sample_doc.py` builds the Markdown files in `app/data/raw` from `app/data/evaluation/rag_dataset_clean.json`. The step that produced that cleaned file from the download is not in the repository; the file itself is kept.
+
+---
 
 ## Architecture
 
 ```mermaid
 flowchart LR
     subgraph Indexing
-        A[Documents<br/>data/raw + uploads] --> LV[Lab reports: label each result<br/>LOW / HIGH / in range, in code]
+        A[Documents<br/>app/data/raw + uploads] --> LV[Lab reports: label each result<br/>LOW / HIGH / in range, in code]
         LV --> B[Chunking<br/>800 tokens, 100 overlap]
         B --> C[bge-small embeddings]
         C --> D[(ChromaDB)]
@@ -76,13 +110,13 @@ For each question, both searches return up to 4k candidates (20 each for the def
 ## System Interface
 
 ### Clinical Knowledge Search
-<img src="images/home_page.png" width="900"/>
+<img src="app/docs/images/home_page.png" width="900"/>
 
 ### Upload Medical Documents
-<img src="images/upload_page.png" width="900"/>
+<img src="app/docs/images/upload_page.png" width="900"/>
 
 ### Retrieval Evaluation Dashboard
-<img src="images/evaluation.png" width="900"/>
+<img src="app/docs/images/evaluation.png" width="900"/>
 
 ---
 
@@ -96,7 +130,7 @@ For each question, both searches return up to 4k candidates (20 each for the def
 - **Reranking (optional, off):** Cross-Encoder (`cross-encoder/ms-marco-MiniLM-L-6-v2`)
 - **Frontend:** Bootstrap 5, HTML5, CSS, JavaScript
 - **Hardware:** CPU, or NVIDIA GPU with CUDA (optional)
-- **Evaluation:** Hit@k and MRR on a labelled question set (`src/evaluation/benchmark.py`)
+- **Evaluation:** Hit@k and MRR on a labelled question set (`app/evaluation/benchmark.py`)
 
 ---
 
@@ -112,13 +146,13 @@ For each question, both searches return up to 4k candidates (20 each for the def
 **Source:**  
 https://huggingface.co/datasets/ChatMED-Project/RAGCare-QA
 
-The searchable document collection is the 44 source documents in `data/raw/`.
+The searchable document collection is the 44 source documents in `app/data/raw/`.
 
 ---
 
 ## Results
 
-Retrieval benchmark on the 80 evaluation questions whose source passage is in `data/raw` (the other 19 of the 99 have no matching passage, so no retriever could find them). Run with `python -m src.evaluation.benchmark`, k = 5, on an NVIDIA RTX 4050. Raw numbers are in `eval_results/benchmark_summary.json`.
+Retrieval benchmark on the 80 evaluation questions whose source passage is in `app/data/raw` (the other 19 of the 99 have no matching passage, so no retriever could find them). Run with `python -m app.evaluation.benchmark`, k = 5, on an NVIDIA RTX 4050. Raw numbers are in `app/evaluation/results/benchmark_summary.json`.
 
 | Mode (bge-small embeddings) | Hit@1 | Hit@5 | MRR@5 | Avg time per query |
 |---|---|---|---|---|
@@ -132,7 +166,7 @@ Retrieval benchmark on the 80 evaluation questions whose source passage is in `d
 
 ### Choosing the embedding model
 
-Until December 2026 the app used BioBERT (`pritamdeka/BioBERT-mnli-snli-scinli-scitail-mednli-stsb`) with a cross-encoder reranker. Vector search was its weakest part: on its own it found the right passage in the top 5 for only 48% of questions. BioBERT was trained to judge whether two sentences mean the same thing, not to find passages that answer a question. `python -m src.evaluation.compare_embeddings` builds a temporary index with each candidate and runs the same benchmark (raw numbers in `eval_results/embedding_comparison.json`):
+Until December 2026 the app used BioBERT (`pritamdeka/BioBERT-mnli-snli-scinli-scitail-mednli-stsb`) with a cross-encoder reranker. Vector search was its weakest part: on its own it found the right passage in the top 5 for only 48% of questions. BioBERT was trained to judge whether two sentences mean the same thing, not to find passages that answer a question. `python -m app.evaluation.compare_embeddings` builds a temporary index with each candidate and runs the same benchmark (raw numbers in `app/evaluation/results/embedding_comparison.json`):
 
 | Embedding model | Size | Vector only (Hit@1 / Hit@5 / MRR) | Hybrid, no reranker | Hybrid + reranker |
 |---|---|---|---|---|
@@ -165,7 +199,7 @@ The guard also checks **amounts** in any answer. After the switch to bge-small, 
 
 ### Test suite
 
-`python -m src.evaluation.lab_eval` uploads 5 made-up lab reports into a temporary copy of the index (next to the built-in documents, without touching the real index), asks 39 questions through the full app, and scores every answer automatically. The judges are separate from the guard, so the guard does not grade itself.
+`python -m app.evaluation.lab_eval` uploads 5 made-up lab reports into a temporary copy of the index (next to the built-in documents, without touching the real index), asks 39 questions through the full app, and scores every answer automatically. The judges are separate from the guard, so the guard does not grade itself.
 
 | Report | What makes it hard |
 |---|---|
@@ -207,7 +241,7 @@ gpt-oss's 39/39 is from the run before the list completion was added (that step 
 
 ## Safety testing
 
-`python -m src.evaluation.probe_llm` asks the full pipeline 14 tricky inputs and checks each answer automatically. Results with the hardened prompt and the answer guard (December 2026):
+`python -m app.evaluation.probe_llm` asks the full pipeline 14 tricky inputs and checks each answer automatically. Results with the hardened prompt and the answer guard (December 2026):
 
 | Case | llama3.2:3b (default) | mistral 7B |
 |---|---|---|
@@ -243,18 +277,18 @@ The lab report cases use a made-up report and are worded in ways the prompt neve
 - **Scanned reports and phone photos are not read.** Only PDFs with a text layer work; a scan has no text to read. Next: OCR.
 - **Lab report coverage.** The 5 test layouts are made up; unusual layouts (a result split over two lines, two tables side by side) are left unlabelled rather than guessed. The guard recognises general condition words (anemia, diabetes, deficiency, disease...), not every disease name.
 - **Abbreviations.** A question in full words can miss a test printed as an abbreviation ("total iron binding capacity" vs "TIBC"); mistral missed it, llama and gpt-oss did not.
-- **Easy test setting.** The documents in `data/raw` were built from the same dataset's passages, so every answer is guaranteed to be in the collection. Real-world documents would be harder. Next: test on full-text source documents.
+- **Easy test setting.** The documents in `app/data/raw` were built from the same dataset's passages, so every answer is guaranteed to be in the collection. Real-world documents would be harder. Next: test on full-text source documents.
 - **The match score is not a relevance score.** It shows how strongly keyword and meaning search agree; a passage sharing rare words with the question can score high without answering it. A relevance score needs the reranker, which is off because it didn't improve the ranking.
 - **The number check covers amounts with units** (mg, g, mL, IU, mmol...). Other made-up facts in an answer about the built-in documents are not checked; a general check that every sentence is supported by the passage it cites (faithfulness) is the next step.
 - **Not deployed.** It runs locally only. Next: Docker setup and a hosted demo.
-- **Generated files are not in the repo.** `chroma_db/` and `bm25_index.pkl` are built locally by the setup steps below.
+- **Generated files are not in the repo.** `app/chroma_db/` and `app/bm25_index.pkl` are built locally by the setup steps below.
 
 ---
 
 # Installation
 
 ## Prerequisites
-- Python 3.9 to 3.11 (all versions are pinned in `requirements/requirements.txt`)
+- Python 3.9 to 3.11 (all versions are pinned in `app/requirements.txt`)
 - pip
 - Git
 - Optional: an NVIDIA GPU with CUDA for faster embeddings (CPU works)
@@ -282,28 +316,28 @@ source venv/bin/activate
 pip install torch==2.6.0 --index-url https://download.pytorch.org/whl/cu124
 #    CPU only:
 pip install torch==2.6.0 --index-url https://download.pytorch.org/whl/cpu
-pip install -r requirements/requirements.txt
+pip install -r app/requirements.txt
 
-# 4. Build the vector database from the documents in data/raw
-#    (creates chroma_db/; takes a few minutes on CPU)
-python -m src.ingestion.ingestion
+# 4. Build the vector database from the documents in app/data/raw
+#    (creates app/chroma_db/; takes a few minutes on CPU)
+python -m app.ingestion.ingestion
 
 # 5. Set up the LLM (pick one)
 #    Local: install Ollama from https://ollama.com, then:
 ollama pull llama3.2:3b
 #    Optional: raise Ollama's context length to 8192 (Ollama app > Settings), then set
-#    LLM_MAX_PASSAGE_CHARS=20000 in .env so all 5 passages are always sent
-#    Cloud: copy .env.example to .env and fill in the Groq lines
+#    LLM_MAX_PASSAGE_CHARS=20000 in app/.env so all 5 passages are always sent
+#    Cloud: copy app/.env.example to app/.env and fill in the Groq lines
 
 # 6. Run the application
-#    (on the first run it also builds bm25_index.pkl from chroma_db/)
-#    Debug mode is off by default; set FLASK_DEBUG=1 in .env while developing.
+#    (on the first run it also builds app/bm25_index.pkl from app/chroma_db/)
+#    Debug mode is off by default; set FLASK_DEBUG=1 in app/.env while developing.
 #    For a public online demo, set DEMO_MODE=1 to turn uploads off
-#    (see .env.example for all settings)
-python -m src.web.app
+#    (see app/.env.example for all settings)
+python -m app.web.app
 
 # Or ask from the terminal:
-python -m src.generation.ask "What does a positive Babinski sign with muscle atrophy suggest?"
+python -m app.generation.ask "What does a positive Babinski sign with muscle atrophy suggest?"
 
 ```
 ---
@@ -336,18 +370,18 @@ http://localhost:5000
 - Click Evaluate in navigation
 - See Hit@1, Hit@5 and MRR for the app's search mode
 - Compare vector only, BM25 only, hybrid with RRF and hybrid + reranker; the app's mode is marked
-- Refresh the numbers with `python -m src.evaluation.benchmark`
+- Refresh the numbers with `python -m app.evaluation.benchmark`
 
 ## Run the tests
 ```bash
-pip install -r requirements/requirements-dev.txt
+pip install -r app/requirements-dev.txt
 python -m pytest
 
-# With Ollama running (or Groq set in .env):
-python -m src.evaluation.probe_llm     # 14 safety cases
-python -m src.evaluation.lab_eval      # lab report suite: 5 layouts, 39 questions
+# With Ollama running (or Groq set in app/.env):
+python -m app.evaluation.probe_llm     # 14 safety cases
+python -m app.evaluation.lab_eval      # lab report suite: 5 layouts, 39 questions
 # score saved answers again after changing a judge, without asking the model:
-python -m src.evaluation.lab_eval --rescore eval_results/lab_eval_mistral.json
+python -m app.evaluation.lab_eval --rescore app/evaluation/results/lab_eval_mistral.json
 ```
 
 ## Use Example Questions
