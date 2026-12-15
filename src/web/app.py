@@ -1,5 +1,5 @@
 # app.py
-from flask import Flask, render_template, request, jsonify, redirect, url_for, flash
+from flask import Flask, render_template, request, jsonify, redirect, url_for, flash, session
 from src.retrieval.retriever import HybridRetriever
 from src.ingestion.ingestion import HealthcareDocumentIngestor
 from src.generation.generator import AnswerGenerator, answer_question
@@ -158,11 +158,24 @@ def delete_upload(stored_name):
 
 @app.route('/query', methods=['POST'])
 def query():
+    """Receive the question, then redirect to the results page (Post/Redirect/Get).
+    Refreshing a page made by a POST makes the browser ask "Resubmit the form?";
+    refreshing the results page (a GET) doesn't. The question is kept in the session
+    cookie, not in the address, so it doesn't end up in the browser history."""
     question = request.form.get('question', '').strip()[:MAX_QUESTION_LENGTH]
     if not question:
         flash('Please enter a question', 'error')
         return redirect(url_for('index'))
-    k = parse_k(request.form.get('k'))
+    session['last_query'] = {'question': question, 'k': parse_k(request.form.get('k'))}
+    return redirect(url_for('results'))
+
+
+@app.route('/results', methods=['GET'])
+def results():
+    last = session.get('last_query')
+    if not last:                    # opened directly, or the session expired
+        return redirect(url_for('index'))
+    question, k = last['question'], parse_k(str(last['k']))
     
     # Retrieve passages, then generate a cited answer from them
     result = answer_question(retriever, generator, question, k=k)

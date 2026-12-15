@@ -114,7 +114,7 @@
                                 <td>{{ u.uploaded }}</td>
                                 <td class="text-end">
                                     <form action="{{ url_for('delete_upload', stored_name=u.stored_name) }}" method="post"
-                                          onsubmit="return confirm('Remove {{ u.name|e }} from the knowledge base? This cannot be undone.');">
+                                          class="remove-form" data-name="{{ u.name }}" data-chunks="{{ u.chunks }}">
                                         <button type="submit" class="btn btn-sm btn-outline-danger" title="Remove this document">
                                             <i class="fas fa-trash-can me-1"></i>Remove
                                         </button>
@@ -172,6 +172,79 @@
 
     </div>
 </div>
+
+<!-- Remove dialog: the app's own, instead of the browser's confirm() box -->
+<div class="modal fade" id="removeDialog" tabindex="-1" aria-labelledby="removeDialogTitle" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content" style="border:none;border-radius:14px;">
+            <div class="modal-body p-4">
+                <div class="d-flex align-items-start gap-3">
+                    <div class="flex-shrink-0 d-flex align-items-center justify-content-center"
+                         style="width:44px;height:44px;border-radius:50%;background:#FDECEA;color:var(--danger);">
+                        <i class="fas fa-trash-can"></i>
+                    </div>
+                    <div>
+                        <h5 class="mb-2" id="removeDialogTitle">Remove this document?</h5>
+                        <p class="mb-1" style="word-break:break-word;"><strong id="removeDialogName"></strong></p>
+                        <p class="mb-0" style="color:var(--text-muted);font-size:.92rem;">
+                            Its <span id="removeDialogChunks"></span> will be taken out of the search index and the
+                            file will be deleted. This can't be undone; you can upload it again later.
+                        </p>
+                    </div>
+                </div>
+            </div>
+            <div class="modal-footer border-0 pt-0 px-4 pb-4">
+                <button type="button" class="btn btn-light" data-bs-dismiss="modal" id="removeDialogCancel">Cancel</button>
+                <button type="button" class="btn btn-danger" id="removeDialogConfirm">
+                    <i class="fas fa-trash-can me-1"></i>Remove
+                </button>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+// Remove dialog. Separate from the upload script below, which stops early in demo mode.
+document.addEventListener('DOMContentLoaded', function() {
+    const dialogElement = document.getElementById('removeDialog');
+    if (!dialogElement) return;
+    if (typeof bootstrap === 'undefined') {
+        // Bootstrap didn't load (e.g. offline): still never remove without asking
+        document.querySelectorAll('.remove-form').forEach(form => {
+            form.addEventListener('submit', event => {
+                if (!confirm('Remove ' + form.dataset.name + '? This cannot be undone.')) event.preventDefault();
+            });
+        });
+        return;
+    }
+    const dialog = new bootstrap.Modal(dialogElement);
+    const confirmButton = document.getElementById('removeDialogConfirm');
+    let pendingForm = null;
+
+    document.querySelectorAll('.remove-form').forEach(form => {
+        form.addEventListener('submit', event => {
+            event.preventDefault();
+            pendingForm = form;
+            // textContent, not innerHTML: a file name can't inject HTML into the page
+            document.getElementById('removeDialogName').textContent = form.dataset.name;
+            const chunks = Number(form.dataset.chunks);
+            document.getElementById('removeDialogChunks').textContent =
+                chunks === 1 ? '1 chunk' : chunks + ' chunks';
+            dialog.show();
+        });
+    });
+    // Cancel is the safe default: it gets the focus when the dialog opens
+    dialogElement.addEventListener('shown.bs.modal', () => document.getElementById('removeDialogCancel').focus());
+    dialogElement.addEventListener('hidden.bs.modal', () => { pendingForm = null; });
+
+    confirmButton.addEventListener('click', () => {
+        if (!pendingForm) return;
+        confirmButton.disabled = true;
+        confirmButton.innerHTML = '<i class="fas fa-circle-notch fa-spin me-1"></i>Removing…';
+        pendingForm.submit();          // form.submit() doesn't fire 'submit' again, so no loop
+    });
+});
+</script>
 
 <script>
 document.addEventListener('DOMContentLoaded', function() {
