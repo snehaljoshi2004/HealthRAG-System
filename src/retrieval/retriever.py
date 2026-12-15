@@ -32,8 +32,50 @@ too under until up very was we were what when where which while who whom why wil
 yours yourself yourselves
 """.split())
 
+# The embedding model turns text into vectors. The index must be searched with the
+# same model that built it, so the index records its model (see check_index_model).
+DEFAULT_EMBEDDING_MODEL = "pritamdeka/BioBERT-mnli-snli-scinli-scitail-mednli-stsb"
+EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", DEFAULT_EMBEDDING_MODEL)
+INDEX_MODEL_FILE = "embedding_model.txt"
+
+
+def load_embeddings(model_name: str = EMBEDDING_MODEL, device: str = None) -> HuggingFaceEmbeddings:
+    device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+    logger.info(f"Loading embedding model {model_name} on {device}...")
+    return HuggingFaceEmbeddings(model_name=model_name, model_kwargs={"device": device},
+                                 encode_kwargs={"normalize_embeddings": True})
+
+
+def write_index_model(persist_directory: str, model_name: str) -> None:
+    os.makedirs(persist_directory, exist_ok=True)
+    with open(os.path.join(persist_directory, INDEX_MODEL_FILE), "w", encoding="utf-8") as f:
+        f.write(model_name)
+
+
+def index_model(persist_directory: str):
+    """The model that built the index; indexes from before this file existed were BioBERT.
+    None if there is no index yet."""
+    path = os.path.join(persist_directory, INDEX_MODEL_FILE)
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            return f.read().strip()
+    return DEFAULT_EMBEDDING_MODEL if os.path.isdir(persist_directory) else None
+
+
+def check_index_model(persist_directory: str, model_name: str) -> None:
+    """Searching an index with a different model gives meaningless results and no error,
+    so refuse to start instead."""
+    built_with = index_model(persist_directory)
+    if built_with and built_with != model_name:
+        raise RuntimeError(
+            f"The index in {persist_directory} was built with {built_with}, but EMBEDDING_MODEL is "
+            f"{model_name}. Rebuild it with: python -m src.ingestion.ingestion "
+            f"(or set EMBEDDING_MODEL back to {built_with}).")
+
+
 class HybridRetriever:
-    def __init__(self, persist_directory="./chroma_db", bm25_index_path="./bm25_index.pkl"):
+    def __init__(self, persist_directory="./chroma_db", bm25_index_path="./bm25_index.pkl",
+                 embedding_model=None, embeddings=None):
         self.persist_directory = persist_directory
         self.bm25_index_path = bm25_index_path
         
@@ -41,13 +83,9 @@ class HybridRetriever:
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
         logger.info(f"Using device: {self.device}")
         
-        # Load embeddings (same as before)
-        logger.info("Loading embedding model...")
-        self.embeddings = HuggingFaceEmbeddings(
-            model_name="pritamdeka/BioBERT-mnli-snli-scinli-scitail-mednli-stsb",
-            model_kwargs={"device": self.device},
-            encode_kwargs={"normalize_embeddings": True}
-        )
+        self.embedding_model = embedding_model or EMBEDDING_MODEL
+        check_index_model(persist_directory, self.embedding_model)
+        self.embeddings = embeddings or load_embeddings(self.embedding_model, self.device)
         
         # Load vector store
         logger.info("Loading vector store...")

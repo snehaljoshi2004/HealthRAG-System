@@ -305,7 +305,8 @@ def main():
     try:
         retriever = temporary_index(work)
         ingestor = HealthcareDocumentIngestor(persist_directory=os.path.join(work, "chroma_db"),
-                                              embeddings=retriever.embeddings)
+                                              embeddings=retriever.embeddings,
+                                              embedding_model=retriever.embedding_model)
         generator = AnswerGenerator()
         print(f"\nLab report test suite: {generator.model} at {generator.base_url}\n")
         reports = []

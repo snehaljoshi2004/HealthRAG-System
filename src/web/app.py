@@ -35,7 +35,8 @@ app.config['ALLOWED_EXTENSIONS'] = {'pdf', 'md', 'txt', 'html'}
 # Initialize RAG components
 print("Loading RAG system...")
 retriever = HybridRetriever()
-ingestor = HealthcareDocumentIngestor(embeddings=retriever.embeddings)  # reuse the loaded model
+ingestor = HealthcareDocumentIngestor(embeddings=retriever.embeddings,  # reuse the loaded model
+                                      embedding_model=retriever.embedding_model)
 generator = AnswerGenerator()  # connects to the LLM only when a question is asked
 print("✅ RAG system ready!")
 

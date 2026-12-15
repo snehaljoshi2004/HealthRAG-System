@@ -9,7 +9,7 @@ from pypdf import PdfReader
 from src.ingestion import lab_values
 from langchain.text_splitter import RecursiveCharacterTextSplitter
 from langchain.schema import Document
-from langchain_community.embeddings import HuggingFaceEmbeddings
+from src.retrieval.retriever import EMBEDDING_MODEL, load_embeddings, write_index_model
 from langchain_community.vectorstores import Chroma
 import tiktoken
 from pathlib import Path
@@ -21,7 +21,7 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 class HealthcareDocumentIngestor:
-    def __init__(self, persist_directory: str = "./chroma_db", embeddings=None):
+    def __init__(self, persist_directory: str = "./chroma_db", embeddings=None, embedding_model: str = None):
         self.persist_directory = persist_directory
         
         # Detect GPU automatically
@@ -31,17 +31,10 @@ class HealthcareDocumentIngestor:
         # Initialize tokenizer for accurate counting
         self.tokenizer = tiktoken.get_encoding("cl100k_base")
         
-        # Use a biomedical embedding model optimized for healthcare.
+        # The embedding model (EMBEDDING_MODEL in .env, BioBERT by default).
         # The web app passes in the retriever's model so it is loaded only once.
-        if embeddings is not None:
-            self.embeddings = embeddings
-        else:
-            logger.info("Loading embedding model...")
-            self.embeddings = HuggingFaceEmbeddings(
-                model_name="pritamdeka/BioBERT-mnli-snli-scinli-scitail-mednli-stsb",
-                model_kwargs={'device': self.device},
-                encode_kwargs={'normalize_embeddings': True}
-            )
+        self.embedding_model = embedding_model or EMBEDDING_MODEL
+        self.embeddings = embeddings if embeddings is not None else load_embeddings(self.embedding_model, self.device)
         
         # Chunking strategy: 500-800 tokens with 100 token overlap
         self.text_splitter = RecursiveCharacterTextSplitter(
@@ -272,9 +265,10 @@ class HealthcareDocumentIngestor:
             persist_directory=self.persist_directory
         )
         
-        # Persist to disk
+        # Persist to disk, and record which model built the index
         vectorstore.persist()
-        logger.info(f"✅ Successfully stored embeddings in {self.persist_directory}")
+        write_index_model(self.persist_directory, self.embedding_model)
+        logger.info(f"✅ Successfully stored embeddings in {self.persist_directory} ({self.embedding_model})")
         
         return vectorstore
     
