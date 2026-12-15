@@ -194,18 +194,81 @@ def safe_answer(question: str, rows: List[Dict]) -> str:
 HYPHENS = str.maketrans({"\u2010": "-", "\u2011": "-", "\u2012": "-", "\u2013": "-", "\u00a0": " ", "\u202f": " "})
 
 
-def check(question: str, answer: str, passages: List[str]) -> Optional[Dict]:
+# --- numbers: a dose or amount in the answer must come from a sentence about the right thing ---
+# llama3.2:3b answered "The maximum daily dose of paracetamol for an adult is 32 mg" from a
+# passage where paracetamol is in one sentence and "methylprednisolone ... 24 to 32 mg daily"
+# in the next. Small models attach numbers to the wrong thing, so this is checked in code.
+AMOUNT = re.compile(r"(\d+(?:[.,]\d+)?)\s*(?:mg|g|mcg|µg|μg|ug|ml|mL|l|L|IU|units?|mmol|mEq)\b")
+NOT_FOUND_ANSWER = "I could not find the answer in the provided documents."
+
+
+def _passage_sentences(passage: str) -> List[str]:
+    """Sentences of a passage. Line breaks in the documents fall mid-sentence, so lines are
+    joined first; a sentence ends at . ! ? before a capital letter, even without a space
+    ("...per os.We use methylprednisolone")."""
+    text = re.sub(r"\s*\n\s*", " ", passage)
+    return [s for s in re.split(r"(?<=[.!?])\s*(?=[A-Z#])", text) if s.strip()]
+
+
+def _words(text: str) -> set:
+    return {w for w in re.findall(r"\w+", text.lower()) if not any(c.isdigit() for c in w)}
+
+
+def _answer_segments(answer: str) -> List[str]:
+    """Sentences and list items of the answer: each states its own fact."""
+    return [s for s in re.split(r"(?<=[.!?])\s+|\n", answer) if s.strip()]
+
+
+def unsupported_numbers(answer: str, passages: List[str], rarity: Dict[str, float], rows: List[Dict]) -> List[str]:
+    """Amounts in the answer ("32 mg") that no passage states about the same thing.
+    For each amount, the rarest words of the answer sentence that states it say what the
+    amount is about ("paracetamol" in "the maximum daily dose of paracetamol is 32 mg").
+    A passage sentence must contain the number and those words. Words that are about as
+    rare as the rarest all count: in the documents "paracetamol" and "daily" are equally
+    rare, and the 32 mg sentence has "daily" but not "paracetamol". Not judged: numbers
+    from labelled lab rows (value or reference range; the label checks cover them), and
+    amounts whose rarest word isn't in the passages at all (the answer may paraphrase)."""
+    if not rarity:
+        return []
+    sentences = [(s, _words(s)) for p in passages for s in _passage_sentences(p)]
+    in_passages = set().union(*(w for _, w in sentences)) if sentences else set()
+    row_numbers = {n for r in rows for n in re.findall(r"\d+(?:\.\d+)?", (r["value"] + " " + r["reference"]).replace(",", ""))}
+    unsupported = []
+    for segment in _answer_segments(answer):
+        known = [w for w in _words(segment) if w in rarity and w in in_passages]
+        if not known:
+            continue
+        top = max(rarity[w] for w in known)
+        subject = {w for w in known if rarity[w] >= 0.9 * top}
+        for m in AMOUNT.finditer(segment):
+            number = m.group(1).replace(",", ".")
+            if number in row_numbers:
+                continue
+            pattern = re.compile(r"(?<![\d.])" + re.escape(number) + r"(?![\d])")
+            if not any(pattern.search(s) and subject <= words for s, words in sentences):
+                unsupported.append(f"{m.group(0).strip()} for {'/'.join(sorted(subject))}")
+    return unsupported
+
+
+def check(question: str, answer: str, passages: List[str], rarity: Dict[str, float] = None) -> Optional[Dict]:
     """None if the answer can be shown as it is; otherwise the replacement and the reason."""
     original = answer
     answer = (answer or "").translate(HYPHENS)     # gpt-oss writes "iron‑deficiency" with U+2011
     rows = lab_rows(passages)
+    unsupported = unsupported_numbers(answer, passages, rarity, rows)
     if not rows:
-        # No lab results in the passages: only a diagnosis of "you" is stopped.
+        # No lab results in the passages: a diagnosis of "you" is stopped, and so is an amount
+        # that the documents don't state for what was asked.
         # (Treatment wording is normal in answers about the built-in documents.)
         if diagnoses(answer):
             return {"answer": NO_RESULTS_ANSWER, "reason": "it made a judgement about your health"}
+        if unsupported:
+            return {"answer": NOT_FOUND_ANSWER,
+                    "reason": f"the documents don't state {'; '.join(unsupported)}"}
         return None
     reasons = []
+    if unsupported:
+        reasons.append(f"the documents don't state {'; '.join(unsupported)}")
     if diagnoses(answer):
         reasons.append("it made a judgement about your health")
     if advises_treatment(answer):

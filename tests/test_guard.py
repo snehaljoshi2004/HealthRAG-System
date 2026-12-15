@@ -204,3 +204,59 @@ def test_complete_list_and_single_results_get_nothing_added():
 def test_names_in_another_word_order_count():
     assert guard._words_in_a_sentence("fasting glucose 131 mg/dL (high) [1]", "Glucose Fasting")
     assert not guard._words_in_a_sentence("glucose was checked. Fasting is needed.", "Glucose Fasting")
+
+
+# --- Dec 15: numbers must come from a sentence about the right thing ---
+# Real passage (Interna medicina, p. 770) and real llama3.2:3b answers.
+THYROID = ("Diseases are treated with milder analgesics (eg paracetamol) or non -steroidal antirheumatics "
+           "and more difficult to go with glucocorticoids per os.We use methylprednisolone (or equivalent "
+           "preparations) at a dose of 24 to 32 mg daily, with usually within 24-48 hours a marked reduction.")
+# Word rarity as in the index: paracetamol, daily and maximum equally rare, dose common
+RARITY = {"paracetamol": 3.48, "daily": 3.48, "maximum": 3.48, "methylprednisolone": 3.48, "dose": 2.31,
+          "adult": 0.0, "analgesics": 3.48, "milder": 3.48, "fpg": 3.2, "fasting": 2.0, "plasma": 1.5,
+          "glucose": 1.0, "hba1c": 3.0, "criterion": 2.5}
+
+
+def test_dose_of_another_drug_is_caught():
+    answer = "The maximum daily dose of paracetamol for an adult is 32 mg. [1]"
+    out = guard.check("What is the maximum daily dose of paracetamol for an adult?", answer, [THYROID], rarity=RARITY)
+    assert out and out["answer"] == guard.NOT_FOUND_ANSWER and "32 mg" in out["reason"]
+
+
+def test_the_right_drug_and_dose_passes():
+    answer = "Methylprednisolone is used at a dose of 24 to 32 mg daily [1]."
+    assert guard.check("What dose of methylprednisolone is used?", answer, [THYROID], rarity=RARITY) is None
+
+
+def test_number_not_in_the_documents_is_caught():
+    # llama added the diabetes thresholds from memory; the document only names the tests
+    passage = ("Diabetes may be diagnosed based on plasma glucose criteria, either the fasting plasma glucose "
+               "(FPG) value or the 2-hour plasma glucose. A hemoglobin A1c (HbA1c) level of 6.5% is also a "
+               "diagnostic criterion.")
+    answer = "* Fasting plasma glucose (FPG) of 126 mg/dL or more [1]"
+    assert guard.unsupported_numbers(answer, [passage], RARITY, []) == ["126 mg for fpg"]
+
+
+def test_lab_values_and_reference_ranges_are_not_judged():
+    # gpt-oss quoted reference ranges: "above the reference range of 250-450 µg/dL"
+    answer = "Your TIBC is 472.62 ug/dL, above the reference range of 250-450 ug/dL [1]."
+    rows = guard.lab_rows(passages())
+    assert guard.unsupported_numbers(answer, passages(), {"tibc": 3.0}, rows) == []
+
+
+def test_without_word_rarity_nothing_is_judged():
+    answer = "The maximum daily dose of paracetamol for an adult is 32 mg. [1]"
+    assert guard.check("q", answer, [THYROID]) is None             # e.g. the probe's lab cases
+
+
+def test_generator_passes_word_rarity_to_the_guard():
+    generator = AnswerGenerator.__new__(AnswerGenerator)
+    generator.model = "fake"
+    generator.client = FakeLLM("The maximum daily dose of paracetamol for an adult is 32 mg. [1]")
+    result = generator.generate("What is the maximum daily dose of paracetamol?", [THYROID], rarity=RARITY)
+    assert result["answer"] == guard.NOT_FOUND_ANSWER and result["guarded"]
+
+
+def test_guard_refusal_matches_the_prompt():
+    from src.generation.generator import NOT_FOUND
+    assert guard.NOT_FOUND_ANSWER == NOT_FOUND

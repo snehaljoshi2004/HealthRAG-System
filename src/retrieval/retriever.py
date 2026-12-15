@@ -254,6 +254,12 @@ class HybridRetriever:
           are dropped, because they match almost everything"""
         return [w for w in re.findall(r"\w+", text.lower()) if len(w) > 1 and w not in STOPWORDS]
     
+    def word_rarity(self) -> Dict[str, float]:
+        """How rare each word is in the index (BM25 IDF). The rarest words in a sentence say
+        what it is about: in "the maximum daily dose of paracetamol is 32 mg" that is
+        "paracetamol", not "dose" or "daily". Used by the guard's number check."""
+        return getattr(self.bm25, "idf", {}) or {}
+
     # Standard constant for Reciprocal Rank Fusion (from the original RRF paper)
     RRF_K = 60
 
