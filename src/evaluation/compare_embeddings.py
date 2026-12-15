@@ -28,10 +28,10 @@ import time
 from datetime import datetime
 
 from src.evaluation.benchmark import OUT_DIR, load_questions, run
-from src.retrieval.retriever import DEFAULT_EMBEDDING_MODEL
+from src.retrieval.retriever import LEGACY_EMBEDDING_MODEL
 
 CANDIDATES = [
-    (DEFAULT_EMBEDDING_MODEL, "current: BioBERT, trained for sentence similarity (NLI/STS)"),
+    (LEGACY_EMBEDDING_MODEL, "BioBERT (used until December 2026), trained for sentence similarity (NLI/STS)"),
     ("NeuML/pubmedbert-base-embeddings", "PubMedBERT trained for medical search; same size as BioBERT"),
     ("BAAI/bge-small-en-v1.5", "small, trained for search (general English)"),
     ("abhinand/MedEmbed-small-v0.1", "bge-small fine-tuned for medical search"),
@@ -68,7 +68,7 @@ def evaluate(model_name, questions, k, work):
 
     retriever = HybridRetriever(persist_directory=os.path.join(folder, "chroma_db"),
                                 bm25_index_path=os.path.join(folder, "bm25_index.pkl"),
-                                embedding_model=model_name, embeddings=embeddings)
+                                embedding_model=model_name, embeddings=embeddings, use_reranker=True)
     summary, _ = run(retriever, questions, k)
 
     del retriever, ingestor, embeddings
@@ -83,14 +83,15 @@ def evaluate(model_name, questions, k, work):
 def print_results(results, k):
     ok = [r for r in results if "error" not in r]
     print(f"\nRetrieval benchmark, {k} results per question (Hit@1 / Hit@5 / MRR@5)\n")
-    print(f"| {'Model':36} | Size | {'Vector only':20} | {'Full pipeline (app)':20} | Index build |")
-    print(f"|{'-' * 38}|------|{'-' * 22}|{'-' * 22}|-------------|")
+    print(f"| {'Model':36} | Size | {'Vector only':18} | {'Hybrid (the app)':18} | {'Hybrid + rerank':18} |")
+    print(f"|{'-' * 38}|------|{'-' * 20}|{'-' * 20}|{'-' * 20}|")
     for r in ok:
-        v, full = r["modes"]["Vector only"], r["modes"]["Hybrid + rerank (current app)"]
+        modes = r["modes"]
         def cell(m):
             return f"{m['hit_at_1']:.0%} / {m['hit_at_5']:.0%} / {m['mrr_at_5']:.2f}"
-        print(f"| {r['model'].split('/')[-1][:36]:36} | {r['params_millions']:>3.0f}M | {cell(v):20} | {cell(full):20} "
-              f"| {r['index_seconds']:>9.1f} s |")
+        print(f"| {r['model'].split('/')[-1][:36]:36} | {r['params_millions']:>3.0f}M "
+              f"| {cell(modes['Vector only']):18} | {cell(modes['Hybrid (RRF, no rerank)']):18} "
+              f"| {cell(modes['Hybrid + rerank']):18} |")
     for r in results:
         if "error" in r:
             print(f"\n{r['model']}: not tested ({r['error']})")

@@ -1,0 +1,187 @@
+{
+  "date": "2026-12-15",
+  "k": 5,
+  "questions": 80,
+  "results": [
+    {
+      "model": "pritamdeka/BioBERT-mnli-snli-scinli-scitail-mednli-stsb",
+      "params_millions": 108.3,
+      "weights_mb": 413,
+      "dimensions": 768,
+      "chunks": 479,
+      "load_seconds": 5.7,
+      "index_seconds": 2.7,
+      "modes": {
+        "Vector only": {
+          "hit_at_1": 0.3875,
+          "hit_at_5": 0.475,
+          "mrr_at_5": 0.42437500000000006,
+          "avg_ms": 9.275162500000222
+        },
+        "BM25 only": {
+          "hit_at_1": 0.7125,
+          "hit_at_5": 0.825,
+          "mrr_at_5": 0.7593750000000001,
+          "avg_ms": 1.1209987499997354
+        },
+        "Hybrid (RRF, no rerank)": {
+          "hit_at_1": 0.4375,
+          "hit_at_5": 0.6875,
+          "mrr_at_5": 0.52,
+          "avg_ms": 10.635171249999775
+        },
+        "Hybrid + rerank (current app)": {
+          "hit_at_1": 0.775,
+          "hit_at_5": 0.825,
+          "mrr_at_5": 0.7910416666666668,
+          "avg_ms": 115.55688749999997
+        }
+      },
+      "note": "current: BioBERT, trained for sentence similarity (NLI/STS)"
+    },
+    {
+      "model": "NeuML/pubmedbert-base-embeddings",
+      "params_millions": 109.5,
+      "weights_mb": 418,
+      "dimensions": 768,
+      "chunks": 479,
+      "load_seconds": 139.5,
+      "index_seconds": 8.1,
+      "modes": {
+        "Vector only": {
+          "hit_at_1": 0.775,
+          "hit_at_5": 0.8875,
+          "mrr_at_5": 0.8145833333333334,
+          "avg_ms": 9.507933749999253
+        },
+        "BM25 only": {
+          "hit_at_1": 0.7125,
+          "hit_at_5": 0.825,
+          "mrr_at_5": 0.7593750000000001,
+          "avg_ms": 1.101796250001641
+        },
+        "Hybrid (RRF, no rerank)": {
+          "hit_at_1": 0.7375,
+          "hit_at_5": 0.8875,
+          "mrr_at_5": 0.803125,
+          "avg_ms": 11.074394999999981
+        },
+        "Hybrid + rerank (current app)": {
+          "hit_at_1": 0.7625,
+          "hit_at_5": 0.825,
+          "mrr_at_5": 0.7854166666666667,
+          "avg_ms": 112.21488374999959
+        }
+      },
+      "note": "PubMedBERT trained for medical search; same size as BioBERT"
+    },
+    {
+      "model": "BAAI/bge-small-en-v1.5",
+      "params_millions": 33.4,
+      "weights_mb": 127,
+      "dimensions": 384,
+      "chunks": 479,
+      "load_seconds": 47.7,
+      "index_seconds": 3.6,
+      "modes": {
+        "Vector only": {
+          "hit_at_1": 0.7375,
+          "hit_at_5": 0.875,
+          "mrr_at_5": 0.7910416666666668,
+          "avg_ms": 9.904629999998704
+        },
+        "BM25 only": {
+          "hit_at_1": 0.7125,
+          "hit_at_5": 0.825,
+          "mrr_at_5": 0.7593750000000001,
+          "avg_ms": 1.1223624999999515
+        },
+        "Hybrid (RRF, no rerank)": {
+          "hit_at_1": 0.7625,
+          "hit_at_5": 0.8625,
+          "mrr_at_5": 0.8014583333333334,
+          "avg_ms": 11.398706250000146
+        },
+        "Hybrid + rerank (current app)": {
+          "hit_at_1": 0.7625,
+          "hit_at_5": 0.825,
+          "mrr_at_5": 0.7854166666666667,
+          "avg_ms": 107.7950600000019
+        }
+      },
+      "note": "small, trained for search (general English)"
+    },
+    {
+      "model": "abhinand/MedEmbed-small-v0.1",
+      "params_millions": 33.4,
+      "weights_mb": 127,
+      "dimensions": 384,
+      "chunks": 479,
+      "load_seconds": 50.9,
+      "index_seconds": 3.5,
+      "modes": {
+        "Vector only": {
+          "hit_at_1": 0.7375,
+          "hit_at_5": 0.8625,
+          "mrr_at_5": 0.7889583333333334,
+          "avg_ms": 10.188253749998921
+        },
+        "BM25 only": {
+          "hit_at_1": 0.7125,
+          "hit_at_5": 0.825,
+          "mrr_at_5": 0.7593750000000001,
+          "avg_ms": 1.126670000000729
+        },
+        "Hybrid (RRF, no rerank)": {
+          "hit_at_1": 0.7625,
+          "hit_at_5": 0.8375,
+          "mrr_at_5": 0.796875,
+          "avg_ms": 11.207754999998087
+        },
+        "Hybrid + rerank (current app)": {
+          "hit_at_1": 0.7625,
+          "hit_at_5": 0.825,
+          "mrr_at_5": 0.7854166666666667,
+          "avg_ms": 108.60661499999438
+        }
+      },
+      "note": "bge-small fine-tuned for medical search"
+    },
+    {
+      "model": "sentence-transformers/all-MiniLM-L6-v2",
+      "params_millions": 22.7,
+      "weights_mb": 87,
+      "dimensions": 384,
+      "chunks": 479,
+      "load_seconds": 33.9,
+      "index_seconds": 1.1,
+      "modes": {
+        "Vector only": {
+          "hit_at_1": 0.5625,
+          "hit_at_5": 0.7375,
+          "mrr_at_5": 0.6268750000000001,
+          "avg_ms": 6.467163749995564
+        },
+        "BM25 only": {
+          "hit_at_1": 0.7125,
+          "hit_at_5": 0.825,
+          "mrr_at_5": 0.7593750000000001,
+          "avg_ms": 1.1046437499999229
+        },
+        "Hybrid (RRF, no rerank)": {
+          "hit_at_1": 0.6125,
+          "hit_at_5": 0.7875,
+          "mrr_at_5": 0.6806250000000001,
+          "avg_ms": 8.047547499996455
+        },
+        "Hybrid + rerank (current app)": {
+          "hit_at_1": 0.775,
+          "hit_at_5": 0.825,
+          "mrr_at_5": 0.7916666666666667,
+          "avg_ms": 108.73112750000473
+        }
+      },
+      "note": "tiny, general purpose"
+    }
+  ]
+}

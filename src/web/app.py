@@ -184,10 +184,13 @@ def results():
     # Format passages for display
     formatted_results = []
     for s in result['sources']:
-        score = s['score']  # cross-encoder relevance, 0 to 1
-        if score > 0.7:
+        # 0 to 1: the reranker's relevance, or (reranker off) similarity to the question,
+        # which sits higher for any medical text, so its bands are higher
+        score = s['score']
+        high, medium = (0.7, 0.3) if retriever.use_reranker else (0.8, 0.65)
+        if score > high:
             score_class = "score-high"
-        elif score > 0.3:
+        elif score > medium:
             score_class = "score-medium"
         else:
             score_class = "score-low"

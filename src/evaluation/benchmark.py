@@ -5,9 +5,9 @@ Run from the project root:
     python -m src.evaluation.benchmark --limit 10 # quick check on 10 questions
 
 It asks every answerable question in the evaluation set four ways
-(vector only, BM25 only, hybrid search merged with RRF, and the full pipeline:
-hybrid search + cross-encoder rerank) and reports how often the correct
-passage comes back.
+(vector only, BM25 only, hybrid search merged with RRF, and hybrid search +
+cross-encoder rerank) and reports how often the correct passage comes back.
+The app uses hybrid search without the reranker unless USE_RERANKER=1.
 
 Writes:
     eval_results/benchmark_summary.json   (committed, quoted in the README)
@@ -101,15 +101,15 @@ def search_hybrid(retriever, question, k):
     return [doc.page_content for doc, _ in retriever.retrieve(question, k=k, use_reranker=False)]
 
 
-def search_full(retriever, question, k):
-    return [doc.page_content for doc, _ in retriever.retrieve(question, k=k)]
+def search_rerank(retriever, question, k):
+    return [doc.page_content for doc, _ in retriever.retrieve(question, k=k, use_reranker=True)]
 
 
 MODES = {
     "Vector only": search_vector,
     "BM25 only": search_bm25,
     "Hybrid (RRF, no rerank)": search_hybrid,
-    "Hybrid + rerank (current app)": search_full,
+    "Hybrid + rerank": search_rerank,
 }
 
 
@@ -149,11 +149,16 @@ def run(retriever, questions, k):
     return summary, rows
 
 
-def print_table(summary, k):
+def app_mode(use_reranker):
+    return "Hybrid + rerank" if use_reranker else "Hybrid (RRF, no rerank)"
+
+
+def print_table(summary, k, app=None):
     print(f"\n| Mode | Hit@1 | Hit@{k} | MRR@{k} | Avg time |")
     print("|---|---|---|---|---|")
     for name, m in summary.items():
-        print(f"| {name} | {m['hit_at_1']:.0%} | {m[f'hit_at_{k}']:.0%} | "
+        label = f"{name} (the app)" if name == app else name
+        print(f"| {label} | {m['hit_at_1']:.0%} | {m[f'hit_at_{k}']:.0%} | "
               f"{m[f'mrr_at_{k}']:.2f} | {m['avg_ms']:.0f} ms |")
 
 
@@ -171,7 +176,8 @@ def main():
     retriever = HybridRetriever()
 
     summary, rows = run(retriever, questions, args.k)
-    print_table(summary, args.k)
+    print(f"Embedding model: {retriever.embedding_model}")
+    print_table(summary, args.k, app=app_mode(retriever.use_reranker))
 
     OUT_DIR.mkdir(exist_ok=True)
     result = {
@@ -180,6 +186,8 @@ def main():
         "questions": len(questions),
         "skipped_not_in_corpus": skipped,
         "device": retriever.device,
+        "embedding_model": retriever.embedding_model,
+        "app_mode": app_mode(retriever.use_reranker),
         "modes": summary,
     }
     (OUT_DIR / "benchmark_summary.json").write_text(json.dumps(result, indent=2), encoding="utf-8")

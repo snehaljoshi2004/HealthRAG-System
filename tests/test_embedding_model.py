@@ -1,7 +1,7 @@
 """The index must be searched with the model that built it: a mismatch gives
 meaningless results without any error, so the app refuses to start instead."""
 import pytest
-from src.retrieval.retriever import (DEFAULT_EMBEDDING_MODEL, check_index_model, index_model,
+from src.retrieval.retriever import (DEFAULT_EMBEDDING_MODEL, LEGACY_EMBEDDING_MODEL, check_index_model, index_model,
                                      write_index_model)
 
 
@@ -13,10 +13,10 @@ def test_no_index_yet(tmp_path):
 def test_index_from_before_the_record_was_biobert(tmp_path):
     folder = tmp_path / "chroma_db"
     folder.mkdir()
-    assert index_model(str(folder)) == DEFAULT_EMBEDDING_MODEL
-    check_index_model(str(folder), DEFAULT_EMBEDDING_MODEL)
+    assert index_model(str(folder)) == LEGACY_EMBEDDING_MODEL
+    check_index_model(str(folder), LEGACY_EMBEDDING_MODEL)
     with pytest.raises(RuntimeError, match="was built with pritamdeka"):
-        check_index_model(str(folder), "BAAI/bge-small-en-v1.5")
+        check_index_model(str(folder), DEFAULT_EMBEDDING_MODEL)       # the new default needs a rebuild
 
 
 def test_recorded_model_must_match(tmp_path):
@@ -25,4 +25,4 @@ def test_recorded_model_must_match(tmp_path):
     assert index_model(folder) == "BAAI/bge-small-en-v1.5"
     check_index_model(folder, "BAAI/bge-small-en-v1.5")
     with pytest.raises(RuntimeError, match="python -m src.ingestion.ingestion"):
-        check_index_model(folder, DEFAULT_EMBEDDING_MODEL)
+        check_index_model(folder, LEGACY_EMBEDDING_MODEL)

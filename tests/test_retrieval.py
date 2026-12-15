@@ -29,6 +29,11 @@ def make_retriever(bm25_scores=(1.0, 0.0, 3.0, 2.0)):
     r.cross_encoder = types.SimpleNamespace(
         predict=lambda pairs, show_progress_bar=False: [prefs[text] for _, text in pairs]
     )
+    # Embeddings: 2-d unit vectors, so similarity to the question [1, 0] is the first number
+    vectors = {"alpha": [0.6, 0.8], "bravo": [1.0, 0.0], "charlie": [0.8, 0.6], "delta": [0.0, 1.0]}
+    r.embeddings = types.SimpleNamespace(embed_query=lambda q: [1.0, 0.0],
+                                         embed_documents=lambda texts: [vectors[t] for t in texts])
+    r.use_reranker = False
     return r
 
 
@@ -79,6 +84,18 @@ def test_rerank_scores_are_between_0_and_1():
 def test_retrieve_without_reranker_uses_rrf_order():
     results = make_retriever().retrieve("question", k=2, use_reranker=False)
     assert {doc.metadata["source_file"] for doc, _ in results} == {"A", "C"}
+
+
+def test_without_reranker_the_score_is_similarity_to_the_question():
+    results = dict((doc.metadata["source_file"], score)
+                   for doc, score in make_retriever().retrieve("question", k=2))   # reranker off by default
+    assert results == {"A": 0.6, "C": 0.8}
+
+
+def test_reranker_is_used_when_turned_on():
+    r = make_retriever()
+    r.use_reranker = True
+    assert [doc.metadata["source_file"] for doc, _ in r.retrieve("question", k=3)] == ["D", "B", "A"]
 
 
 def test_add_documents_skips_chunks_already_indexed():

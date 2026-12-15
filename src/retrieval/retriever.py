@@ -34,9 +34,19 @@ yours yourself yourselves
 
 # The embedding model turns text into vectors. The index must be searched with the
 # same model that built it, so the index records its model (see check_index_model).
-DEFAULT_EMBEDDING_MODEL = "pritamdeka/BioBERT-mnli-snli-scinli-scitail-mednli-stsb"
+# bge-small replaced BioBERT in December 2026: in src/evaluation/compare_embeddings.py
+# it found the right passage in the top 5 for 88% of questions on its own (BioBERT: 48%),
+# at a third of the size.
+DEFAULT_EMBEDDING_MODEL = "BAAI/bge-small-en-v1.5"
+LEGACY_EMBEDDING_MODEL = "pritamdeka/BioBERT-mnli-snli-scinli-scitail-mednli-stsb"
 EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", DEFAULT_EMBEDDING_MODEL)
 INDEX_MODEL_FILE = "embedding_model.txt"
+
+# The cross-encoder reranker is off by default: with bge-small, hybrid search alone
+# matched or beat hybrid + reranker (Hit@5 86% vs 82%) and is about 10 times faster.
+# USE_RERANKER=1 turns it back on.
+USE_RERANKER = os.getenv("USE_RERANKER", "0") == "1"
+RERANKER_MODEL = "cross-encoder/ms-marco-MiniLM-L-6-v2"
 
 
 def load_embeddings(model_name: str = EMBEDDING_MODEL, device: str = None) -> HuggingFaceEmbeddings:
@@ -59,7 +69,7 @@ def index_model(persist_directory: str):
     if os.path.exists(path):
         with open(path, encoding="utf-8") as f:
             return f.read().strip()
-    return DEFAULT_EMBEDDING_MODEL if os.path.isdir(persist_directory) else None
+    return LEGACY_EMBEDDING_MODEL if os.path.isdir(persist_directory) else None
 
 
 def check_index_model(persist_directory: str, model_name: str) -> None:
@@ -75,7 +85,7 @@ def check_index_model(persist_directory: str, model_name: str) -> None:
 
 class HybridRetriever:
     def __init__(self, persist_directory="./chroma_db", bm25_index_path="./bm25_index.pkl",
-                 embedding_model=None, embeddings=None):
+                 embedding_model=None, embeddings=None, use_reranker=None):
         self.persist_directory = persist_directory
         self.bm25_index_path = bm25_index_path
         
@@ -97,12 +107,12 @@ class HybridRetriever:
         # Load or create BM25 index
         self.chunks, self.bm25 = self._load_or_create_bm25()
         
-        # Load cross-encoder for reranking
-        logger.info("Loading cross-encoder reranker...")
-        self.cross_encoder = CrossEncoder(
-            'cross-encoder/ms-marco-MiniLM-L-6-v2',
-            device=self.device
-        )
+        # Cross-encoder reranker: loaded only when used (it costs memory and time)
+        self.use_reranker = USE_RERANKER if use_reranker is None else use_reranker
+        self.cross_encoder = None
+        if self.use_reranker:
+            logger.info("Loading cross-encoder reranker...")
+            self.cross_encoder = CrossEncoder(RERANKER_MODEL, device=self.device)
         
         logger.info("✓ Hybrid retriever ready!")
     
@@ -287,19 +297,33 @@ class HybridRetriever:
         best = np.argsort(relevance)[::-1][:top_k]
         return [(candidates[i]['document'], float(relevance[i])) for i in best]
     
-    def retrieve(self, query: str, k: int = 5, use_reranker: bool = True) -> List[Tuple[Document, float]]:
+    def similarity(self, query: str, texts: List[str]) -> List[float]:
+        """Cosine similarity (0-1) between the question and each passage, from the
+        embedding model. Shown as the score when the reranker is off: unlike RRF
+        scores, it means the same for a passage found by BM25 or by vector search."""
+        if not texts:
+            return []
+        q = np.asarray(self.embeddings.embed_query(query), dtype=float)
+        d = np.asarray(self.embeddings.embed_documents(texts), dtype=float)
+        return [float(s) for s in np.clip(d @ q, 0.0, 1.0)]     # vectors are normalized
+
+    def retrieve(self, query: str, k: int = 5, use_reranker: bool = None) -> List[Tuple[Document, float]]:
         """
         Complete retrieval pipeline:
         1. Hybrid search: 4k candidates from each method, merged with RRF
-        2. Rerank the candidates with the cross-encoder and keep the top k
-        With use_reranker=False, return the top k by RRF score instead
-        (used by the benchmark to measure what the reranker adds).
+        2. With the reranker on: rerank the candidates with the cross-encoder, keep the top k.
+           Off (the default): keep the top k by RRF, scored by similarity to the question.
         """
+        use_reranker = self.use_reranker if use_reranker is None else use_reranker
         candidates = self.hybrid_search(query, k=k * 4)
         
         if not use_reranker:
-            return [(c['document'], c['rrf_score']) for c in candidates[:k]]
+            top = candidates[:k]
+            scores = self.similarity(query, [c['text'] for c in top])
+            return [(c['document'], s) for c, s in zip(top, scores)]
         
+        if self.cross_encoder is None:          # turned on for this call only (benchmark)
+            self.cross_encoder = CrossEncoder(RERANKER_MODEL, device=self.device)
         return self.rerank(query, candidates, top_k=k)
 
 # For testing
