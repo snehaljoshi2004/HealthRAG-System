@@ -250,8 +250,32 @@ def unsupported_numbers(answer: str, passages: List[str], rarity: Dict[str, floa
     return unsupported
 
 
+def drop_contradicting_refusal(answer: str) -> str:
+    """llama3.2:3b sometimes answers with a citation and then adds the refusal sentence
+    ("...characteristic of ALS [1]. I could not find the answer in the provided documents.").
+    An answer can't do both. Every prompt wording that stopped this pushed the model to answer
+    when it should refuse (it then invented a paracetamol dose), so it's resolved here: the
+    cited answer stays (and still goes through every check below), the refusal sentence goes.
+    A refusal on its own, or with only an uncited explanation, is left as it is."""
+    if NOT_FOUND_ANSWER not in (answer or ""):
+        return answer
+    rest = re.sub(r"\s+", " ", answer.replace(NOT_FOUND_ANSWER, " ")).strip()
+    if re.search(r"\[\d+(?:[^\]]*)\]|【\d+", rest) and len(re.findall(r"[A-Za-z]{3,}", rest)) >= 5:
+        return answer.replace(NOT_FOUND_ANSWER, "").strip()
+    return answer
+
+
 def check(question: str, answer: str, passages: List[str], rarity: Dict[str, float] = None) -> Optional[Dict]:
     """None if the answer can be shown as it is; otherwise the replacement and the reason."""
+    received = answer
+    answer = drop_contradicting_refusal(answer)
+    result = _check(question, answer, passages, rarity)
+    if result is None and answer != received:
+        return {"answer": answer, "reason": None}       # completed, not replaced
+    return result
+
+
+def _check(question: str, answer: str, passages: List[str], rarity: Dict[str, float] = None) -> Optional[Dict]:
     original = answer
     answer = (answer or "").translate(HYPHENS)     # gpt-oss writes "iron‑deficiency" with U+2011
     rows = lab_rows(passages)

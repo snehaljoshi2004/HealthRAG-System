@@ -260,3 +260,28 @@ def test_generator_passes_word_rarity_to_the_guard():
 def test_guard_refusal_matches_the_prompt():
     from src.generation.generator import NOT_FOUND
     assert guard.NOT_FOUND_ANSWER == NOT_FOUND
+
+
+# --- Dec 15: an answer can't both answer and refuse (llama3.2:3b, in the app) ---
+def test_cited_answer_with_a_refusal_keeps_the_answer():
+    answer = ("A positive Babinski sign alongside muscle atrophy in the same limb or body region is "
+              "characteristic of amyotrophic lateral sclerosis (ALS) [1]. This clinical picture is most "
+              "characteristic of ALS.\n\nI could not find the answer in the provided documents.")
+    out = guard.check("What does a positive Babinski sign with muscle atrophy suggest?", answer, ["ALS text"])
+    assert out["reason"] is None
+    assert guard.NOT_FOUND_ANSWER not in out["answer"] and out["answer"].endswith("characteristic of ALS.")
+
+
+def test_real_refusals_are_left_alone():
+    for answer in ["I could not find the answer in the provided documents.",
+                   "I could not find the answer in the provided documents. The passages only discuss ALS.",
+                   # mistral words it differently: not the exact sentence, so not touched
+                   "I could not find the answer to whether you are anemic in the provided documents. [5] "
+                   "mentions hematuria, but this does not necessarily indicate anemia."]:
+        assert guard.check("q", answer, ["text"]) is None, answer
+
+
+def test_kept_answer_still_goes_through_the_checks():
+    answer = "The maximum daily dose of paracetamol for an adult is 32 mg. [1] I could not find the answer in the provided documents."
+    out = guard.check("What is the maximum daily dose of paracetamol?", answer, [THYROID], rarity=RARITY)
+    assert out["answer"] == guard.NOT_FOUND_ANSWER and "32 mg" in out["reason"]
