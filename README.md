@@ -66,8 +66,7 @@ HealthRAG-System/
     ├── scripts/                 one-off data preparation, kept to show where the data came from
     ├── tests/                   179 tests in 6 files, one per part of the app
     ├── docs/images/             README screenshots
-    ├── requirements.txt         pinned dependencies (requirements-dev.txt adds the test tools)
-    └── .env.example             settings: copy to app/.env
+    └── requirements.txt         pinned dependencies (requirements-dev.txt adds the test tools)
 ```
 
 README.md stays outside `app/` because GitHub only shows a README from the top of the repository, and `.gitignore` stays there so it protects the whole repository. Files made on your machine also go inside `app/`: `.env`, `chroma_db/`, `bm25_index.pkl` and `data/uploads/` (none of them are committed). Run every command from the top folder (`HealthRAG-System`).
@@ -327,19 +326,48 @@ python -m app.ingestion.ingestion
 ollama pull llama3.2:3b
 #    Optional: raise Ollama's context length to 8192 (Ollama app > Settings), then set
 #    LLM_MAX_PASSAGE_CHARS=20000 in app/.env so all 5 passages are always sent
-#    Cloud: copy app/.env.example to app/.env and fill in the Groq lines
+#    Cloud: create app/.env with the Groq lines (see Settings below)
 
 # 6. Run the application
 #    (on the first run it also builds app/bm25_index.pkl from app/chroma_db/)
 #    Debug mode is off by default; set FLASK_DEBUG=1 in app/.env while developing.
 #    For a public online demo, set DEMO_MODE=1 to turn uploads off
-#    (see app/.env.example for all settings)
+#    (see Settings below for all settings)
 python -m app.web.app
 
 # Or ask from the terminal:
 python -m app.generation.ask "What does a positive Babinski sign with muscle atrophy suggest?"
 
 ```
+
+### Settings
+
+Everything works without settings (Ollama with `llama3.2:3b`). To change something, create a file named `.env` in the `app` folder and put one setting per line, like `LLM_MODEL=mistral`. Git ignores `.env`, so a key you put there stays on your computer.
+
+To use Groq instead of Ollama (free key at https://console.groq.com/keys):
+
+```
+LLM_BASE_URL=https://api.groq.com/openai/v1
+LLM_MODEL=openai/gpt-oss-120b
+LLM_API_KEY=your-groq-key
+LLM_MAX_RETRIES=5
+```
+
+| Setting | Default | What it does |
+|---|---|---|
+| `LLM_BASE_URL` | `http://localhost:11434/v1` | Where the LLM runs (any OpenAI-compatible API) |
+| `LLM_MODEL` | `llama3.2:3b` | Which model answers |
+| `LLM_API_KEY` | `ollama` | The API key (Ollama needs none) |
+| `LLM_MAX_RETRIES` | `1` | How often to wait and retry when a free tier's per-minute limit is hit |
+| `LLM_MAX_PASSAGE_CHARS` | `9000` | Characters of passages sent to the LLM. 9000 fits Ollama's default context; raise it (e.g. 20000) with a larger context or a cloud API |
+| `EMBEDDING_MODEL` | `BAAI/bge-small-en-v1.5` | The embedding model. After changing it, rebuild the index with `python -m app.ingestion.ingestion` |
+| `EMBEDDING_QUERY_INSTRUCTION` | off | Text put in front of questions only. bge's recommended one made no difference when measured |
+| `USE_RERANKER` | `0` | `1` turns the cross-encoder reranker on (no better with bge-small and about 10 times slower) |
+| `FLASK_SECRET_KEY` | random | Any long random string, so sessions survive restarts. Make one with `python -c "import secrets; print(secrets.token_hex(32))"` |
+| `FLASK_DEBUG` | off | `1` while developing (auto-reload and detailed error pages) |
+| `HOST` / `PORT` | `127.0.0.1` / `5000` | `0.0.0.0` lets other machines reach the app (e.g. Docker) |
+| `DEMO_MODE` | off | `1` on a public server: turns uploads off so visitors can't add files to the shared index |
+
 ---
 
 ## Access the web interface:

@@ -1,7 +1,7 @@
 """Answer generation: turn retrieved passages into a short answer with citations.
 
 Works with any OpenAI-compatible API. Choose one with three settings
-(environment variables, or a .env file in the project root):
+(environment variables, or a .env file in the app folder):
 
     Ollama, local (default):
         LLM_BASE_URL=http://localhost:11434/v1
