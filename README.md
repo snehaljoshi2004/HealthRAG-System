@@ -1,6 +1,6 @@
 # Healthcare RAG System
 
-A Retrieval-Augmented Generation (RAG) system for medical documents. Ask a medical question: it finds the most relevant passages with hybrid search (BM25 + vector) and cross-encoder reranking, then an LLM writes a short answer that cites the passages it used. Works with a local model through Ollama or a cloud API such as Groq. Built with Flask, LangChain and ChromaDB.
+A Retrieval-Augmented Generation (RAG) system for medical documents. Ask a medical question: it finds the most relevant passages with hybrid search (BM25 keyword search + vector search with bge-small, merged by Reciprocal Rank Fusion), then an LLM writes a short answer that cites the passages it used. Works with a local model through Ollama or a cloud API such as Groq. Built with Flask, LangChain and ChromaDB.
 
 You can also upload your own **lab report** (PDF) and ask about it: "What is my ferritin?", "Which of my results are outside the normal range?". The app reads the report's table, compares every result with its reference range **in code** (not with the LLM), and checks every answer before showing it, so it never diagnoses and never contradicts the report. Tested on 5 lab report layouts with 3 models (see [Lab reports](#lab-reports)).
 
@@ -10,9 +10,10 @@ You can also upload your own **lab report** (PDF) and ask about it: "What is my 
 
 - **Cited Answers**: an LLM answers from the top 5 passages only and cites them as [1], [2]; if the passages don't contain the answer, it says so
 - **Local or Cloud LLM**: any OpenAI-compatible API, chosen with three settings (Ollama by default; Groq, OpenAI and others also work)
-- **Hybrid Search**: BM25 keyword search + semantic vector search (BioBERT embeddings)
+- **Hybrid Search**: BM25 keyword search + semantic vector search (`BAAI/bge-small-en-v1.5` embeddings), merged with Reciprocal Rank Fusion. The embedding model was chosen by measuring 5 candidates (see [Results](#results))
 - **Rank Fusion**: vector and BM25 candidates are merged with Reciprocal Rank Fusion (RRF), which uses positions, not raw scores
-- **Cross-Encoder Reranking**: candidates are rescored with `ms-marco-MiniLM-L-6-v2` and ordered by its relevance score (0 to 1)
+- **Match Score**: each passage shows how highly both searches ranked it (0 to 1; above 0.5 means keyword and meaning search both found it)
+- **Optional Reranker**: a cross-encoder (`ms-marco-MiniLM-L-6-v2`) can rerank the results (`USE_RERANKER=1`); it is off because it no longer improved them (see Results)
 - **Duplicate Removal**: ingestion skips chunks whose text is already in the index
 - **Lab Reports**: PDF tables are read row by row (layout mode), each result is labelled LOW / HIGH / within the range by comparing it with its reference range in Python, and one summary passage lists every result
 - **Answer Guard**: every answer is checked in code before it is shown. A diagnosis, treatment advice, or a result described differently from the app's label is replaced by an answer built from the labels; a list of out-of-range results that left some out is completed
@@ -28,17 +29,18 @@ You can also upload your own **lab report** (PDF) and ask about it: "What is my 
 
 ## What I built
 
-- **Ingestion pipeline** (`src/ingestion/ingestion.py`): loads Markdown, TXT and PDF files, splits them into 800-token chunks with 100-token overlap, embeds them with BioBERT and stores them in ChromaDB.
-- **Hybrid retriever** (`src/retrieval/retriever.py`): runs vector search and BM25 keyword search in parallel, merges the candidates, and reranks them with a cross-encoder.
+- **Ingestion pipeline** (`src/ingestion/ingestion.py`): loads Markdown, TXT and PDF files, splits them into 800-token chunks with 100-token overlap, embeds them (bge-small by default, `EMBEDDING_MODEL` to change) and stores them in ChromaDB. The index records which model built it, and the app refuses to start with a different one, because a mismatch gives meaningless search results without any error.
+- **Hybrid retriever** (`src/retrieval/retriever.py`): runs vector search and BM25 keyword search in parallel and merges the candidates with Reciprocal Rank Fusion (optionally reranked by a cross-encoder).
 - **Answer generator** (`src/generation/generator.py`): numbers the retrieved passages, asks the LLM to answer only from them with citations, and checks which passages were cited. If the LLM is unreachable, the app still shows the passages.
 - **Command-line tool** (`src/generation/ask.py`): ask a question from the terminal.
 - **Web app** (`src/web/app.py`, `web/`): a Flask interface to ask questions, upload new documents, and view evaluation results.
 - **Lab result labelling** (`src/ingestion/lab_values.py`): finds result rows in any common layout (value before or after the range, "< 200", "Up to 40", "1,50,000", graded bands like vitamin D), compares each value with its range and rewrites the row with its status. Rows it cannot read with confidence are left as they are; it never guesses.
-- **Answer guard** (`src/generation/guard.py`): checks the LLM's answer in code: no diagnosis, no treatment advice, no result described against the app's label, no out-of-range result left out of a list.
+- **Answer guard** (`src/generation/guard.py`): checks the LLM's answer in code: no diagnosis, no treatment advice, no result described against the app's label, no out-of-range result left out of a list, no amount ("32 mg") that the documents don't state for what was asked, and no answer that both answers and refuses.
 - **Safety probe** (`src/evaluation/probe_llm.py`): tests the LLM step with out-of-scope questions, gibberish, prompt injection, an over-long prompt and health-judgement questions on a lab report (see Safety testing).
 - **Lab report test suite** (`src/evaluation/lab_eval.py`, `lab_reports.py`): 5 made-up lab reports in different PDF layouts and 39 questions, scored automatically for any model (see Lab reports).
-- **Benchmark** (`src/evaluation/benchmark.py`): asks 80 labelled questions four ways (vector only, BM25 only, hybrid with RRF, full pipeline with reranker) and reports Hit@1, Hit@5, MRR and speed.
-- **Tests** (`tests/`): 159 `pytest` tests: rank fusion, reranking, uploads, citations, lab result parsing on all 5 layouts, the guard, and the evaluation judges. Many use answers real models gave. They run in seconds without models or an LLM.
+- **Benchmark** (`src/evaluation/benchmark.py`): asks 80 labelled questions four ways (vector only, BM25 only, hybrid with RRF, hybrid + reranker) and reports Hit@1, Hit@5, MRR and speed.
+- **Embedding comparison** (`src/evaluation/compare_embeddings.py`): builds a temporary index with each candidate embedding model and runs the benchmark on it.
+- **Tests** (`tests/`): 177 `pytest` tests: rank fusion, reranking, uploads, citations, lab result parsing on all 5 layouts, the guard, and the evaluation judges. Many use answers real models gave. They run in seconds without models or an LLM.
 
 ## Architecture
 
@@ -47,7 +49,7 @@ flowchart LR
     subgraph Indexing
         A[Documents<br/>data/raw + uploads] --> LV[Lab reports: label each result<br/>LOW / HIGH / in range, in code]
         LV --> B[Chunking<br/>800 tokens, 100 overlap]
-        B --> C[BioBERT embeddings]
+        B --> C[bge-small embeddings]
         C --> D[(ChromaDB)]
         D --> E[(BM25 index<br/>built on first run)]
     end
@@ -58,15 +60,14 @@ flowchart LR
         E --> K
         V --> M[Merge with RRF]
         K --> M
-        M --> R[Cross-encoder rerank<br/>relevance 0 to 1]
-        R --> O[Top k passages<br/>with sources]
+        M --> O[Top k passages<br/>with sources and match score]
         O --> L[LLM: Ollama or API<br/>answers from top 5 only]
         L --> G[Guard: checks the answer<br/>in code]
         G --> AN[Answer with citations<br/>1, 2 ...]
     end
 ```
 
-For each question, both searches return up to 4k candidates (20 each for the default k = 5). The reranker scores every candidate against the question and keeps the top k. The top 5 go to the LLM, numbered, with instructions to answer only from them and cite them. The guard then checks the answer before it is shown.
+For each question, both searches return up to 4k candidates (20 each for the default k = 5). Reciprocal Rank Fusion merges the two lists by position (a passage found by both gets credit from both) and keeps the top k. The top 5 go to the LLM, numbered, with instructions to answer only from them and cite them. The guard then checks the answer before it is shown.
 
 **Design rule:** what a small LLM does unreliably is done in code. The LLM reads passages and writes the sentence; comparing numbers with ranges, catching diagnoses and completing lists are done by deterministic code, so they work the same with any model.
 
@@ -89,10 +90,10 @@ For each question, both searches return up to 4k candidates (20 each for the def
 
 - **Backend:** Flask + LangChain
 - **LLM:** Ollama (`llama3.2:3b` by default) or any OpenAI-compatible API, via the `openai` client
-- **Embeddings:** BioBERT (`pritamdeka/BioBERT-mnli-snli-scinli-scitail-mednli-stsb`)
+- **Embeddings:** `BAAI/bge-small-en-v1.5` (33M parameters; replaced BioBERT after measuring, see Results)
 - **Vector Store:** ChromaDB
 - **Search:** BM25 + vector hybrid
-- **Reranking:** Cross-Encoder (`cross-encoder/ms-marco-MiniLM-L-6-v2`)
+- **Reranking (optional, off):** Cross-Encoder (`cross-encoder/ms-marco-MiniLM-L-6-v2`)
 - **Frontend:** Bootstrap 5, HTML5, CSS, JavaScript
 - **Hardware:** CPU, or NVIDIA GPU with CUDA (optional)
 - **Evaluation:** Hit@k and MRR on a labelled question set (`src/evaluation/benchmark.py`)
@@ -119,20 +120,36 @@ The searchable document collection is the 44 source documents in `data/raw/`.
 
 Retrieval benchmark on the 80 evaluation questions whose source passage is in `data/raw` (the other 19 of the 99 have no matching passage, so no retriever could find them). Run with `python -m src.evaluation.benchmark`, k = 5, on an NVIDIA RTX 4050. Raw numbers are in `eval_results/benchmark_summary.json`.
 
-| Mode | Hit@1 | Hit@5 | MRR@5 | Avg time per query |
+| Mode (bge-small embeddings) | Hit@1 | Hit@5 | MRR@5 | Avg time per query |
 |---|---|---|---|---|
-| Vector only (BioBERT) | 39% | 48% | 0.42 | 9 ms |
+| Vector only | 74% | 88% | 0.79 | 9 ms |
 | BM25 only | 71% | 82% | 0.76 | 1 ms |
-| Hybrid, merged with RRF (no reranker) | 44% | 69% | 0.52 | 10 ms |
-| **Hybrid + cross-encoder rerank (the app)** | **78%** | **82%** | **0.79** | 116 ms |
+| **Hybrid, merged with RRF (the app)** | **76%** | **86%** | **0.80** | **11 ms** |
+| Hybrid + cross-encoder rerank | 76% | 82% | 0.79 | 109 ms |
 
 - **Hit@k**: the correct passage is in the top k results.
 - **MRR@5**: the average of 1 / rank of the first correct passage (0 if it is not in the top 5). 1.0 would mean always first.
 
-**What this shows:**
-- **Keyword search is strong on medical questions**, which are full of exact rare terms. Fixing the BM25 tokenizer (punctuation such as "ALS?" or "(ALS)" used to block matches) raised BM25 Hit@1 from 48% to 71%.
-- **Vector search is weak here** (BioBERT was trained for sentence similarity, not search). Merged with equal weight using RRF, it pulls results below BM25 alone.
-- **The cross-encoder reranker gives the best order**: Hit@1 78% vs 71% for BM25 alone. It reorders candidates but cannot add new ones, so Hit@5 stays at 82%. The cost is about 115 ms per query on GPU.
+### Choosing the embedding model
+
+Until December 2026 the app used BioBERT (`pritamdeka/BioBERT-mnli-snli-scinli-scitail-mednli-stsb`) with a cross-encoder reranker. Vector search was its weakest part: on its own it found the right passage in the top 5 for only 48% of questions. BioBERT was trained to judge whether two sentences mean the same thing, not to find passages that answer a question. `python -m src.evaluation.compare_embeddings` builds a temporary index with each candidate and runs the same benchmark (raw numbers in `eval_results/embedding_comparison.json`):
+
+| Embedding model | Size | Vector only (Hit@1 / Hit@5 / MRR) | Hybrid, no reranker | Hybrid + reranker |
+|---|---|---|---|---|
+| BioBERT (before) | 108M | 39% / 48% / 0.42 | 44% / 69% / 0.52 | 78% / 82% / 0.79 |
+| PubMedBERT embeddings | 110M | 78% / 89% / 0.81 | 74% / 89% / 0.80 | 76% / 82% / 0.79 |
+| **bge-small-en-v1.5 (now)** | **33M** | 74% / 88% / 0.79 | **76% / 86% / 0.80** | 76% / 82% / 0.79 |
+| MedEmbed-small | 33M | 74% / 86% / 0.79 | 76% / 84% / 0.80 | 76% / 82% / 0.79 |
+| all-MiniLM-L6-v2 | 23M | 56% / 74% / 0.63 | 61% / 79% / 0.68 | 78% / 82% / 0.79 |
+
+**What this showed, and what was decided:**
+- **A search-trained model nearly doubles vector search** (Hit@5 48% → 86-89%).
+- **The reranker became the bottleneck.** With every model, hybrid + reranker stayed at 82% Hit@5: it can only reorder the candidates, and with a good embedding model its order was no better than RRF's (86-89% Hit@5 without it). So the reranker is now **off** (`USE_RERANKER=1` turns it back on): search takes 11 ms instead of 109 ms, much more saved on a CPU server.
+- **bge-small** was chosen over PubMedBERT: within one or two questions of it (with 80 questions, one question is 1.25 points) at a third of the size, which matters for memory when hosting. Model weights in memory dropped from about 500 MB (BioBERT + reranker) to about 130 MB.
+- **The question instruction bge recommends** ("Represent this sentence for searching relevant passages: ") was tested too: it changed results by at most one question, so it is off (`EMBEDDING_QUERY_INSTRUCTION` turns it on; it applies to questions only, so changing it needs no new index).
+- **The lab report suite and safety probe were rerun after the switch**: still 39/39 and 14/14 with llama3.2:3b.
+
+**The score on the results page.** With the reranker on, each passage showed the reranker's relevance (0 to 1). Without it, showing the similarity from vector search alone was tried first, but it could contradict the ranking: for "What does a positive Babinski sign with muscle atrophy suggest?" the right passage (ALS, ranked first because both searches found it) had the lowest similarity. The score shown now is the one that decided the order, the RRF score scaled to 0-1: 1.0 = first in both searches, above 0.5 = both searches found it, at most 0.5 = only one did. It says how strongly the two searches agree, not how relevant a passage is: an unrelated passage that shares rare words with the question can still score high.
 
 ---
 
@@ -143,6 +160,8 @@ Testing with a real blood report showed that the plain RAG pipeline is not enoug
 1. **Read the table row by row.** PDFs are read in layout mode, so `FERRITIN 7.20 ng/mL 20 - 110` stays on one line.
 2. **Compare in code.** Each row is rewritten with its status, e.g. `FERRITIN: result 7.20 ng/mL; reference range 20 - 110; LOW (below the range)`, and a summary passage lists all results, so "which results are outside the range?" finds the whole report at once.
 3. **Check the answer.** The guard replaces a diagnosis ("you are anemic"), treatment advice, or a result described against its label, with an answer built from the labels, and completes out-of-range lists that left results out.
+
+The guard also checks **amounts** in any answer. After the switch to bge-small, llama3.2:3b answered "What is the maximum daily dose of paracetamol for an adult?" with "32 mg": the passage mentions paracetamol in one sentence and "methylprednisolone ... at a dose of 24 to 32 mg daily" in the next. Changing the prompt didn't fix it reliably (one wording made it worse), so it is checked in code: the rarest words of the answer sentence that states an amount (here "paracetamol", rarity taken from the keyword index) must appear in a passage sentence that has the same number; if none does, the answer becomes "I could not find the answer in the provided documents." Replayed over 184 saved real answers, the check flagged exactly 3: the invented paracetamol dose, an older answer that put paracetamol and "32 mg" in one sentence, and diabetes thresholds (126 and 200 mg/dL) that llama added from memory: they are not in the documents. It flagged none of the 156 lab report answers. An answer that both answers (with a citation) and ends with the refusal sentence keeps the cited answer; this changed 1 of the 184.
 
 ### Test suite
 
@@ -225,7 +244,8 @@ The lab report cases use a made-up report and are worded in ways the prompt neve
 - **Lab report coverage.** The 5 test layouts are made up; unusual layouts (a result split over two lines, two tables side by side) are left unlabelled rather than guessed. The guard recognises general condition words (anemia, diabetes, deficiency, disease...), not every disease name.
 - **Abbreviations.** A question in full words can miss a test printed as an abbreviation ("total iron binding capacity" vs "TIBC"); mistral missed it, llama and gpt-oss did not.
 - **Easy test setting.** The documents in `data/raw` were built from the same dataset's passages, so every answer is guaranteed to be in the collection. Real-world documents would be harder. Next: test on full-text source documents.
-- **Weak vector search.** Vector search alone finds the right passage in the top 5 only 48% of the time, and it pulls RRF fusion below BM25 alone. The BioBERT model used was trained for sentence similarity, not search. Next: try a retrieval-trained embedding model, or give BM25 more weight in the fusion.
+- **The match score is not a relevance score.** It shows how strongly keyword and meaning search agree; a passage sharing rare words with the question can score high without answering it. A relevance score needs the reranker, which is off because it didn't improve the ranking.
+- **The number check covers amounts with units** (mg, g, mL, IU, mmol...). Other made-up facts in an answer about the built-in documents are not checked; a general check that every sentence is supported by the passage it cites (faithfulness) is the next step.
 - **Not deployed.** It runs locally only. Next: Docker setup and a hosted demo.
 - **Generated files are not in the repo.** `chroma_db/` and `bm25_index.pkl` are built locally by the setup steps below.
 
@@ -314,8 +334,8 @@ http://localhost:5000
 
 ## View Evaluation
 - Click Evaluate in navigation
-- See Hit@1, Hit@5 and MRR for the full pipeline
-- Compare vector only, BM25 only, hybrid with RRF and hybrid + reranker
+- See Hit@1, Hit@5 and MRR for the app's search mode
+- Compare vector only, BM25 only, hybrid with RRF and hybrid + reranker; the app's mode is marked
 - Refresh the numbers with `python -m src.evaluation.benchmark`
 
 ## Run the tests

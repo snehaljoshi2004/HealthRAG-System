@@ -37,3 +37,16 @@ def test_question_instruction_is_off_unless_set(monkeypatch):
     assert query_instruction("BAAI/bge-small-en-v1.5") == BGE_INSTRUCTION
     monkeypatch.setenv("EMBEDDING_QUERY_INSTRUCTION", "none")
     assert query_instruction("BAAI/bge-small-en-v1.5") == ""
+
+
+def test_comparison_runs_are_merged_not_overwritten(tmp_path, monkeypatch):
+    # A run with --only used to erase the results of the other models (Dec 15)
+    import json
+    from src.evaluation import compare_embeddings
+    monkeypatch.setattr(compare_embeddings, "OUT_DIR", tmp_path)
+    first = [{"label": "BioBERT", "model": "x", "modes": {}}, {"label": "bge-small", "model": "y", "modes": {"v": 1}}]
+    compare_embeddings.save_results(first, 5, 80)
+    compare_embeddings.save_results([{"label": "bge-small", "model": "y", "modes": {"v": 2}}], 5, 80)
+    saved = json.loads((tmp_path / "embedding_comparison.json").read_text())["results"]
+    assert [r["label"] for r in saved] == ["BioBERT", "bge-small"]
+    assert saved[1]["modes"] == {"v": 2}

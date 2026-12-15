@@ -6,7 +6,7 @@
 <div class="page-hero">
     <div class="container">
         <h1><i class="fas fa-chart-line me-2" style="font-size:1.3rem;opacity:.9;"></i>Retrieval Evaluation</h1>
-        <p>How often the correct passage is retrieved, compared across three search modes.</p>
+        <p>How often the correct passage is retrieved, compared across four search modes.</p>
     </div>
 </div>
 {% endblock %}
@@ -20,10 +20,12 @@
 </div>
 {% else %}
 {% set k = summary.k %}
-{% set full = summary.modes["Hybrid + rerank (current app)"] %}
+{# The mode the app uses is saved with the results (older results: hybrid + rerank) #}
+{% set app_mode = summary.app_mode or "Hybrid + rerank (current app)" %}
+{% set full = summary.modes[app_mode] %}
 
-<!-- Headline numbers for the full pipeline -->
-<div class="section-title">Full pipeline (hybrid search + rerank)</div>
+<!-- Headline numbers for the mode the app uses -->
+<div class="section-title">The app's search: {{ app_mode }}{% if summary.embedding_model %} · {{ summary.embedding_model }}{% endif %}</div>
 <div class="row g-3 mb-5">
     <div class="col-sm-4">
         <div class="metric-card">
@@ -65,8 +67,8 @@
                 </thead>
                 <tbody>
                     {% for name, m in summary.modes.items() %}
-                    <tr>
-                        <td>{{ name }}</td>
+                    <tr{% if name == app_mode %} style="font-weight:600;"{% endif %}>
+                        <td>{{ name }}{% if name == app_mode %} (the app){% endif %}</td>
                         <td>{{ "%.0f"|format(m.hit_at_1 * 100) }}%</td>
                         <td>{{ "%.0f"|format(m["hit_at_%d"|format(k)] * 100) }}%</td>
                         <td>{{ "%.2f"|format(m["mrr_at_%d"|format(k)]) }}</td>

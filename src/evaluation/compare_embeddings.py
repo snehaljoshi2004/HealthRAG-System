@@ -133,11 +133,27 @@ def main():
         shutil.rmtree(work, ignore_errors=True)   # Windows may keep a file open; that's fine
 
     print_results(results, args.k)
+    out = save_results(results, args.k, len(questions))
+    print(f"\nSaved {out} (results of earlier runs for other models are kept)")
+
+
+def save_results(results, k, questions):
+    """Merge into the saved file by label, so a run with --only doesn't erase the others."""
     OUT_DIR.mkdir(exist_ok=True)
     out = OUT_DIR / "embedding_comparison.json"
-    out.write_text(json.dumps({"date": datetime.now().strftime("%Y-%m-%d"), "k": args.k,
-                               "questions": len(questions), "results": results}, indent=2), encoding="utf-8")
-    print(f"\nSaved {out}")
+    saved = {}
+    if out.exists():
+        old = json.loads(out.read_text(encoding="utf-8"))
+        if old.get("k") == k:
+            saved = {r.get("label", r["model"]): r for r in old.get("results", [])}
+    today = datetime.now().strftime("%Y-%m-%d")
+    for r in results:
+        r["date"] = today
+        saved[r["label"]] = r
+    order = [label for label, *_ in CANDIDATES]
+    merged = sorted(saved.values(), key=lambda r: order.index(r["label"]) if r.get("label") in order else len(order))
+    out.write_text(json.dumps({"k": k, "questions": questions, "results": merged}, indent=2), encoding="utf-8")
+    return out
 
 
 if __name__ == "__main__":
