@@ -12,25 +12,18 @@ Works with any OpenAI-compatible API. Choose one with three settings
         LLM_API_KEY=your-groq-key
 """
 import logging
-import os
 import re
 from typing import Dict, List
 
 from openai import OpenAI, OpenAIError
+from app import settings
 from app.generation import guard
-from app.paths import ENV_FILE
-
-try:  # read settings from a .env file if python-dotenv is installed
-    from dotenv import load_dotenv
-    load_dotenv(ENV_FILE)
-except ImportError:
-    pass
 
 logger = logging.getLogger(__name__)
 
-LLM_BASE_URL = os.getenv("LLM_BASE_URL", "http://localhost:11434/v1")
-LLM_MODEL = os.getenv("LLM_MODEL", "llama3.2:3b")
-LLM_API_KEY = os.getenv("LLM_API_KEY", "ollama")  # Ollama needs a value but ignores it
+LLM_BASE_URL = settings.text("LLM_BASE_URL", "http://localhost:11434/v1")
+LLM_MODEL = settings.text("LLM_MODEL", "llama3.2:3b")
+LLM_API_KEY = settings.text("LLM_API_KEY", "ollama")  # Ollama needs a value but ignores it
 
 # Passages sent to the LLM: at most 5, and at most LLM_MAX_PASSAGE_CHARS characters
 # in total. Ollama's default context is 4096 tokens for the prompt AND the answer
@@ -41,10 +34,10 @@ LLM_API_KEY = os.getenv("LLM_API_KEY", "ollama")  # Ollama needs a value but ign
 # OLLAMA_CONTEXT_LENGTH=8192, or a cloud API) raise it so all 5 passages fit.
 # Retries when the server says "too many requests" (Groq's free tier limits tokens per
 # minute); the client waits as long as the server asks before trying again.
-LLM_MAX_RETRIES = int(os.getenv("LLM_MAX_RETRIES", "1"))
+LLM_MAX_RETRIES = settings.number("LLM_MAX_RETRIES", 1)
 
 MAX_PASSAGES = 5
-MAX_PASSAGE_CHARS = int(os.getenv("LLM_MAX_PASSAGE_CHARS", "9000"))
+MAX_PASSAGE_CHARS = settings.number("LLM_MAX_PASSAGE_CHARS", 9000)
 
 NOT_FOUND = "I could not find the answer in the provided documents."
 

@@ -32,7 +32,7 @@ class HealthcareDocumentIngestor:
         # Initialize tokenizer for accurate counting
         self.tokenizer = tiktoken.get_encoding("cl100k_base")
         
-        # The embedding model (EMBEDDING_MODEL in .env, BioBERT by default).
+        # The embedding model (EMBEDDING_MODEL in .env, bge-small by default).
         # The web app passes in the retriever's model so it is loaded only once.
         self.embedding_model = embedding_model or EMBEDDING_MODEL
         self.embeddings = embeddings if embeddings is not None else load_embeddings(self.embedding_model, self.device)

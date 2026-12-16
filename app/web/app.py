@@ -1,5 +1,6 @@
 # app.py
 from flask import Flask, render_template, request, jsonify, redirect, url_for, flash, session
+from app import settings
 from app.retrieval.retriever import HybridRetriever
 from app.ingestion.ingestion import HealthcareDocumentIngestor
 from app.generation.generator import AnswerGenerator, answer_question
@@ -15,12 +16,12 @@ from werkzeug.utils import secure_filename
 app = Flask(__name__)
 # Secret key signs the session cookie. Set FLASK_SECRET_KEY in .env to keep sessions
 # across restarts; otherwise a random key is generated each time the app starts.
-app.secret_key = os.getenv('FLASK_SECRET_KEY') or secrets.token_hex(32)
+app.secret_key = settings.text('FLASK_SECRET_KEY') or secrets.token_hex(32)
 app.config['MAX_CONTENT_LENGTH'] = 16 * 1024 * 1024  # 16MB max file size
 # Demo mode (DEMO_MODE=1, for the public online demo): uploads are turned off, because
 # on a shared server every visitor's uploads would land in the same index that
 # everyone searches, and strangers could fill the disk or the LLM quota.
-DEMO_MODE = os.getenv('DEMO_MODE') == '1'
+DEMO_MODE = settings.flag('DEMO_MODE')
 
 @app.context_processor
 def inject_demo_mode():
@@ -256,7 +257,7 @@ if __name__ == '__main__':
     # Set FLASK_DEBUG=1 in .env while developing. HOST=0.0.0.0 makes the app reachable
     # from other machines (needed in Docker); the default only allows this computer.
     app.run(
-        debug=os.getenv('FLASK_DEBUG') == '1',
-        host=os.getenv('HOST', '127.0.0.1'),
-        port=int(os.getenv('PORT', 5000)),
+        debug=settings.flag('FLASK_DEBUG'),
+        host=settings.text('HOST', '127.0.0.1'),
+        port=settings.number('PORT', 5000),
     )

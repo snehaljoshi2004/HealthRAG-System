@@ -12,6 +12,7 @@ from sentence_transformers import CrossEncoder
 import torch
 import logging
 
+from app import settings
 from app.paths import BM25_PATH, CHROMA_DIR
 
 logging.basicConfig(level=logging.INFO)
@@ -40,13 +41,13 @@ yours yourself yourselves
 # at a third of the size.
 DEFAULT_EMBEDDING_MODEL = "BAAI/bge-small-en-v1.5"
 LEGACY_EMBEDDING_MODEL = "pritamdeka/BioBERT-mnli-snli-scinli-scitail-mednli-stsb"
-EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", DEFAULT_EMBEDDING_MODEL)
+EMBEDDING_MODEL = settings.text("EMBEDDING_MODEL", DEFAULT_EMBEDDING_MODEL)
 INDEX_MODEL_FILE = "embedding_model.txt"
 
 # The cross-encoder reranker is off by default: with bge-small, hybrid search alone
 # matched or beat hybrid + reranker (Hit@5 86% vs 82%) and is about 10 times faster.
 # USE_RERANKER=1 turns it back on.
-USE_RERANKER = os.getenv("USE_RERANKER", "0") == "1"
+USE_RERANKER = settings.flag("USE_RERANKER")
 RERANKER_MODEL = "cross-encoder/ms-marco-MiniLM-L-6-v2"
 
 
@@ -59,8 +60,10 @@ BGE_INSTRUCTION = "Represent this sentence for searching relevant passages: "
 
 
 def query_instruction(model_name: str) -> str:
-    setting = os.getenv("EMBEDDING_QUERY_INSTRUCTION", "")
-    return "" if setting.strip().lower() in ("", "none") else setting
+    # The space between instruction and question is added here: .env files drop spaces
+    # at the end of a line, which would glue the two together
+    setting = settings.text("EMBEDDING_QUERY_INSTRUCTION")
+    return "" if setting.lower() in ("", "none") else setting + " "
 
 
 def load_embeddings(model_name: str = EMBEDDING_MODEL, device: str = None,
@@ -97,6 +100,12 @@ def check_index_model(persist_directory: str, model_name: str) -> None:
     """Searching an index with a different model gives meaningless results and no error,
     so refuse to start instead."""
     built_with = index_model(persist_directory)
+    if (built_with and built_with != model_name
+            and not os.path.exists(os.path.join(persist_directory, INDEX_MODEL_FILE))):
+        raise RuntimeError(
+            f"The index in {persist_directory} doesn't say which model built it: either building it "
+            f"was interrupted, or it is from before December 2026 (built with {built_with}). "
+            f"Rebuild it with: python -m app.ingestion.ingestion")
     if built_with and built_with != model_name:
         raise RuntimeError(
             f"The index in {persist_directory} was built with {built_with}, but EMBEDDING_MODEL is "
@@ -115,6 +124,11 @@ class HybridRetriever:
         logger.info(f"Using device: {self.device}")
         
         self.embedding_model = embedding_model or EMBEDDING_MODEL
+        # Checked before ChromaDB opens the folder: opening a missing one creates an empty index,
+        # which the next start would mistake for an old one
+        if not os.path.isdir(persist_directory):
+            raise RuntimeError(f"No index found in {persist_directory}. "
+                               "Build it first: python -m app.ingestion.ingestion")
         check_index_model(persist_directory, self.embedding_model)
         self.embeddings = embeddings or load_embeddings(self.embedding_model, self.device)
         

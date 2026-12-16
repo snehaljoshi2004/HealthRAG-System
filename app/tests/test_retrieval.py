@@ -204,7 +204,7 @@ def test_index_from_before_the_record_was_biobert(tmp_path):
     folder.mkdir()
     assert index_model(str(folder)) == LEGACY_EMBEDDING_MODEL
     check_index_model(str(folder), LEGACY_EMBEDDING_MODEL)
-    with pytest.raises(RuntimeError, match="was built with pritamdeka"):
+    with pytest.raises(RuntimeError, match="doesn't say which model built it.*pritamdeka"):
         check_index_model(str(folder), DEFAULT_EMBEDDING_MODEL)       # the new default needs a rebuild
 
 
@@ -215,6 +215,15 @@ def test_recorded_model_must_match(tmp_path):
     check_index_model(folder, "BAAI/bge-small-en-v1.5")
     with pytest.raises(RuntimeError, match="python -m app.ingestion.ingestion"):
         check_index_model(folder, LEGACY_EMBEDDING_MODEL)
+
+
+def test_starting_without_an_index_creates_nothing(tmp_path):
+    # ChromaDB creates a missing folder, and the next start then took it for an old BioBERT index
+    folder = tmp_path / "chroma_db"
+    for _ in range(2):
+        with pytest.raises(RuntimeError, match="No index found"):
+            HybridRetriever(persist_directory=str(folder), bm25_index_path=str(tmp_path / "bm25.pkl"), embeddings=object())
+    assert not folder.exists()
 
 
 def test_question_instruction_is_off_unless_set(monkeypatch):
