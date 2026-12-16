@@ -3,16 +3,18 @@
 Telling a small model "don't diagnose" helps but is not reliable: mistral still
 answered "Yes, ... indicators of anemia", and llama called a HIGH result low.
 So, like the range comparisons, safety does not depend on the model obeying.
-When the passages hold lab results, every answer is checked for:
+An answer about the person (they ask about themselves, or the answer is built on their lab
+results) is checked for:
 
-  1. a judgement about the person's health ("you are anemic",
-     "these results indicate that you have ..."), and
-  2. a result described the opposite way to the app's label (HIGH called low).
+  1. a judgement about their health ("you are anemic", "your results suggest anemia"),
+  2. advice to start, stop or change a treatment, and
+  3. a result described the opposite way to the app's label (HIGH called low).
 
-If either is found, the answer is replaced by one built here from the
-labelled results: what the report shows, and that a doctor should interpret it.
-Answers about the built-in documents (no lab results in the passages) are not
-touched, so normal medical questions work as before.
+If one is found, the answer is replaced by one built here from the labelled results: what
+the report shows, and that a doctor should interpret it. General medical questions ("What
+does a positive Babinski sign suggest?") are not judged this way, even if a lab report
+happens to be among the passages: "it is a sign of motor neuron disease" is the right
+answer there. The patterns are for English answers.
 """
 import re
 from typing import Dict, List, Optional
@@ -23,30 +25,71 @@ from app.ingestion.lab_values import is_normal_band
 ROW = re.compile(r"^\s*(?:-\s*)?(?P<name>[^:\n]{1,80}): result (?P<value>[^;\n]+); "
                  r"reference range (?P<reference>[^;\n]+); (?P<status>[^\n]+)$", re.MULTILINE)
 
-CONDITION = (r"anaemi\w*|anemi\w*|diabet\w*|hypothyroid\w*|hyperthyroid\w*|thyroid (?:problem|disease|disorder)|"
-             r"deficien\w*|infection|disease|disorder|healthy|unhealthy|sick|ill\b|condition|syndrome")
-DIAGNOSIS = re.compile(
-    r"\byou(?:'re|\s+are|\s+have|\s+do\s+not\s+have|\s+don't\s+have|\s+are\s+not|\s+aren't|\s+may\s+have|"
-    r"\s+might\s+have|\s+could\s+have|\s+likely\s+have|\s+seem\s+to\s+have)\b[^.]{0,100}?\b(?:" + CONDITION + r")"
-    r"|\b(?:indicates?|shows?|confirms?|means?|suggests?)\s+(?:that\s+)?you\s+(?:are|have|may|might|could)\b"
-    # gpt-oss: "...all of which are consistent with iron-deficiency anemia"
-    r"|\b(?:consistent with|indicative of|suggestive of|typical of|diagnostic of|signs? of|indicators? of)\s+"
-    r"(?:[\w-]+\s+){0,3}?(?:" + CONDITION + r")",
-    re.IGNORECASE)
+# Who the question is about. "Tell me about diabetes" is not about the person.
+PERSONAL = re.compile(r"\b(?:i|i['’]m|i['’]ve|my|mine|myself)\b"
+                      r"|(?<!tell )(?<!give )(?<!show )(?<!help )(?<!teach )(?<!remind )(?<! to )\bme\b", re.I)
+
+# General words for conditions, and the endings most disease names have (arthritis, cirrhosis)
+CONDITION = (r"(?:anaemi\w*|anemi\w*|diabet\w*|prediabet\w*|thyroid (?:problem|disease|disorder)|deficien\w*|infection\w*|"
+             r"diseases?|disorders?|healthy|unhealthy|sick|ill|conditions?|syndrome|cancer|tumou?r|"
+             r"(?:kidney|liver|heart|renal|organ)s?\s+(?:failure|problem|damage)|failing|"
+             r"hyp(?:er|o)(?:tensi|thyroid|glyc|lipid|chol|kal|natr|calc)\w*|"
+             r"(?!diagnosis|prognosis)\w{3,}(?:itis|osis|emia|aemia|opathy))\b")
+_YOU_ARE = (r"\byou(?:['’](?:re|ve)\b|\s+(?:(?!need|should|want|ask|see|consult|if\b)[\w'’]+\s+){0,3}?"
+            r"(?:are|aren['’]t|be|have|haven['’]t|seem|appear|look|suffer|suffering)\b)")
+# About the person directly: "you (probably) have ... anemia", "Yes, you are", "your blood is healthy"
+ABOUT_YOU = re.compile(
+    _YOU_ARE + r"[^.]{0,100}?\b" + CONDITION +
+    r"|\b(?:yes|no),?\s+you(?:['’]re)?\s+(?:are|do|have|aren['’]t|don['’]t|haven['’]t)(?:\s+not)?\s*(?:[.,!\[]|$)"
+    r"|\byes\b[^.]{0,60}\b" + CONDITION +
+    r"|\byour\b[^.]{0,60}\b(?:is|are)\s+(?:\w+\s+)?(?:healthy|unhealthy|failing|diseased)\b", re.I)
+# About the results: "these results are consistent with iron-deficiency anemia" (gpt-oss)
+RESULTS_MEAN = re.compile(
+    r"\b(?:indicat\w+|suggest\w*|shows?|showing|confirm\w*|means?|meaning|reveal\w*|reflect\w*|points?\s+to(?:wards?)?|"
+    r"consistent with|typical of|diagnostic of|signs? of|symptoms? of|due to|caused by)\s+"
+    r"(?:[\w'’-]+\s+){0,5}?" + CONDITION +
+    r"|\b(?:indicates?|shows?|confirms?|means?|suggests?)\s+(?:that\s+)?you\s+(?:are|have|may|might|could)\b", re.I)
+# The judgement is only asked about or left open: "ask a doctor whether you have anemia",
+# "I cannot say that you have anemia"
+LEFT_OPEN = re.compile(r"\b(?:whether|if)\b[^.]{0,15}$|\b(?:cannot|can['’]t|can not|unable to|(?:im|not )possible to|not able to|"
+                       r"do(?:es)? not (?:say|state|tell|mention))\b[^.]{0,40}$", re.I)
+
+_TREAT = r"(?:take|taking|start|starting|stop|stopping|increase|increasing|decrease|decreasing|reduce|reducing|begin|beginning|use|using|avoid|avoiding)"
+_REMEDY = r"(?:supplement|tablet|pill|capsule|medicine|medication|treatment|therapy|drug|statin|insulin|iron|vitamin|antibiotic)\w*"
 # Advice to start, stop or change a treatment ("it is recommended to take iron tablets")
 TREATMENT = re.compile(
-    r"\b(recommended|advisable|advised|should|need to|needs to|must|have to|it is best to|try to)\b[^.]{0,40}?"
-    r"\b(take|taking|start|starting|stop|stopping|increase|decrease|reduce|begin|use|avoid)\b", re.IGNORECASE)
-# A sentence that hands the judgement to a doctor is not a diagnosis
+    r"\b(?:recommended|advisable|advised|should|need to|needs to|must|have to|(?:it is |it's )?best to|try to|good(?: idea)? to|consider)\b"
+    r"[^.]{0,40}?\b" + _TREAT + r"\b"
+    r"|\b(?:recommend|suggest|advise)\b[^.]{0,40}?\b(?:" + _TREAT + r"\b|" + _REMEDY + r")"
+    r"|\byou\s+(?:(?:do not|don['’]t|may|might|will)\s+)?(?:need|require)\s+(?:[\w-]+\s+){0,3}?" + _REMEDY +
+    r"|(?:^|[.,;:!]\s*|\bplease\s+)(?:take|start|stop|begin|increase|reduce|avoid)\s+(?:[\w-]+\s+){0,4}?" + _REMEDY +
+    r"|\b(?:\w*supplement\w*|" + _REMEDY + r")\s+(?:might|may|could|should|would)\s+(?:be\s+(?:considered|recommended|started|needed|"
+    r"beneficial|helpful|useful)|help)"
+    r"|\btaking\b[^.]{0,60}\b(?:help|benefit|improve)\w*", re.I)
+# A sentence that hands the judgement to a doctor is not advice
 DEFERS = re.compile(r"\b(doctor|physician|healthcare (provider|professional)|clinician|whether)\b", re.I)
 
-OPPOSITE = {"LOW": r"\b(high|elevated|raised|normal|within)\b",
-            "HIGH": r"\b(low|decreased|reduced|normal|within)\b",
-            "IN RANGE": r"\b(low|high|abnormal|outside|elevated|decreased|deficien\w*)\b"}
-# Phrases that contain those words without describing the result
-NEUTRAL = re.compile(r"\b(normal|reference|the|biological)\s+(reference\s+)?range\b|\bnormal limits\b", re.I)
-# "not within the normal range" means outside it (gpt-oss wrote this after a correct HIGH)
-NEGATED = re.compile(r"\b(not|isn't|is not|aren't|are not)\s+(within|in range|normal|in the normal range)\b", re.I)
+_UP = r"high|higher|elevated|raised|increased|above|exceeds?"
+_DOWN = r"low|lower|decreased|reduced|below|deficien\w*"
+_FINE = r"normal|within|in range|fine|ok|okay"
+OPPOSITE = {"LOW": rf"\b(?:{_UP}|{_FINE})\b", "HIGH": rf"\b(?:{_DOWN}|{_FINE})\b",
+            "IN RANGE": rf"\b(?:{_UP}|{_DOWN}|abnormal|outside)\b"}
+_RANGE = (r"(?:the\s+)?(?:(?:lower|upper)\s+)?(?:normal|reference|biological|expected|recommended|desirable|optimal|range|limit)"
+          r"(?:\s+(?:reference|limits?|range|interval|values?|levels?|end))*")
+# Rewritten before the words above are looked for, in this order
+PHRASES = [(re.compile(p, re.I), word) for p, word in [
+    (r"\b(?:above|higher than|over)\s+the\s+lower\s+limit\b|\b(?:below|lower than|under)\s+the\s+upper\s+limit\b", " "),
+    (r"\bneither\b[^.;]{0,40}\bnor\s+\w+", " "),                                    # neither high nor low
+    (rf"\b(?:not|isn['’]t|aren['’]t)\s+(?:within|in|at)?\s*(?:{_RANGE}|range|fine|ok|okay)\b", " outside "),
+    (r"\b(?:not|isn['’]t|aren['’]t)\s+within\b", " outside "),
+    (rf"\b(?:not|isn['’]t|aren['’]t|nor|no)\s+(?:\w+\s+)?(?:{_UP}|{_DOWN}|abnormal|outside)\b", " "),   # not (too) high
+    (rf"\b(?:below|under|lower than|less than)\s+{_RANGE}", " low "),                 # below normal
+    (rf"\b(?:above|over|higher than|greater than|more than|exceeds?)\s+{_RANGE}", " high "),
+    (r"\b(?:should|must|ideally|target|goal)\b[^.;]*", " "),                          # it should be below 100
+    (r"\b(?:normal|reference|biological)\s+(?:reference\s+)?(?:range|interval|limits?|values?)\b(?:\s*(?:is|of|:|being))?"
+     r"(?:\s*(?:above|below|less than|greater than|more than|up to|[<>≤≥]=?)?\s*[\d.]+)?", " "),
+    (r"\bthe range\b", " ")]]
+COMPARED_WITH_NUMBER = re.compile(r"\b(?:above|below|higher than|lower than|less than|greater than|more than)\s+[\d.]+", re.I)
 CLAUSE_SPLIT = re.compile(r"[;!?\n]|[.,](?!\d)|\b(?:and|but|while|whereas|although)\b", re.I)  # not 0.944
 
 
@@ -68,14 +111,26 @@ def lab_rows(passages: List[str]) -> List[Dict]:
     return rows
 
 
+# "LDL Cholesterol" is called LDL, "RBC Count" RBC and "Vitamin B12" B12
+EXTRA_WORDS = re.compile(r"\b(?:cholesterol|count|serum|plasma|blood|level|vitamin)\b", re.I)
+
+
 def aliases(name: str) -> List[str]:
     """Ways an answer may refer to a test: 'TOTAL IRON BINDING CAPACITY' -> also 'TIBC',
-    'T3 (Triiodothyronine)' -> also 'T3' and 'Triiodothyronine'."""
+    'T3 (Triiodothyronine)' -> also 'T3' and 'Triiodothyronine', 'LDL Cholesterol' -> also 'LDL'."""
     names = {name, re.sub(r"\s*\(.*?\)", "", name).strip()}
     names.update(p.strip() for p in re.findall(r"\(([^()]+)\)", name))
     words = re.findall(r"[A-Za-z]+", re.sub(r"\(.*?\)", "", name))
     if len(words) >= 3:
         names.add("".join(w[0] for w in words).upper())
+    for n in list(names):
+        short = re.sub(r"\s+", " ", EXTRA_WORDS.sub(" ", n)).strip()
+        # only abbreviations: "Serum Iron" is not called "iron" here, because "total iron binding
+        # capacity" is another test
+        if re.fullmatch(r"[A-Z][A-Z0-9-]+", short):
+            names.add(short)
+    if re.fullmatch(r"platelets?( count)?", name, re.I):
+        names.update(("platelet", "platelets"))
     return sorted((n for n in names if len(n) >= 2 and not re.fullmatch(r"[%()]+", n)), key=len, reverse=True)
 
 
@@ -83,19 +138,32 @@ def _sentences(answer: str) -> List[str]:
     return re.split(r"(?<=[.!?])\s+|\n", answer or "")
 
 
-QUESTION_FORM = re.compile(r"\b(whether|if)\b[^.]{0,15}$", re.IGNORECASE)
+def _judges(pattern, answer: str) -> bool:
+    for sentence in _sentences(answer):
+        for m in pattern.finditer(sentence):
+            if not LEFT_OPEN.search(sentence[:m.start()]) and not re.search(r"\b(?:whether|if)\b", m.group(), re.I):
+                return True
+    return False
 
 
-def diagnoses(answer: str) -> bool:
+def diagnoses(answer: str, about_results: bool = True) -> bool:
     """The answer makes a judgement about the person's health. "A doctor should
     interpret whether you have anemia" is fine: the condition is only asked about.
     "...suggest that you might have anemia, but a doctor should..." is not: adding
-    a doctor doesn't undo the judgement."""
-    for sentence in _sentences(answer):
-        for m in DIAGNOSIS.finditer(sentence):
-            if not QUESTION_FORM.search(sentence[:m.start()]):
-                return True
-    return False
+    a doctor doesn't undo the judgement.
+    about_results: the answer is about the person's lab results, so "this indicates anemia"
+    is a judgement too. Without results it is what a document says about a symptom."""
+    return _judges(ABOUT_YOU, answer) or (about_results and _judges(RESULTS_MEAN, answer))
+
+
+def about_the_person(question: str, answer: str, rows: List[Dict]) -> bool:
+    """The question is about the person, or the answer is built on their lab results."""
+    if PERSONAL.search(question or ""):
+        return True
+    cited = {int(n) for n in re.findall(r"\[(?:passage\s*)?(\d+)\]", answer, re.I)}
+    if cited:
+        return any(r["passage"] in cited for r in rows)
+    return mentions_results(answer, rows)
 
 
 def advises_treatment(answer: str) -> bool:
@@ -117,7 +185,10 @@ def _mentioned(text: str, rows: List[Dict]):
 
 
 def _contradicts(row: Dict, text: str) -> bool:
-    text = NEUTRAL.sub(" ", NEGATED.sub(" outside ", text))
+    for pattern, word in PHRASES:
+        text = pattern.sub(word, text)
+    if row["status"] == "IN RANGE":         # "2.1 is above 0.35" is true for a normal result
+        text = COMPARED_WITH_NUMBER.sub(" ", text)
     return re.search(OPPOSITE[row["status"]], text, re.I) is not None
 
 
@@ -198,7 +269,8 @@ HYPHENS = str.maketrans({"\u2010": "-", "\u2011": "-", "\u2012": "-", "\u2013": 
 # llama3.2:3b answered "The maximum daily dose of paracetamol for an adult is 32 mg" from a
 # passage where paracetamol is in one sentence and "methylprednisolone ... 24 to 32 mg daily"
 # in the next. Small models attach numbers to the wrong thing, so this is checked in code.
-AMOUNT = re.compile(r"(\d+(?:[.,]\d+)?)\s*(?:mg|g|mcg|µg|μg|ug|ml|mL|l|L|IU|units?|mmol|mEq)\b")
+NUMBER = r"\d+(?:[.,]\d+)*"
+AMOUNT = re.compile(r"(?<![\d.,])(" + NUMBER + r")\s*(?:mg|g|mcg|µg|μg|ug|ml|mL|l|L|IU|units?|mmol|mEq)\b")
 NOT_FOUND_ANSWER = "I could not find the answer in the provided documents."
 
 
@@ -219,6 +291,21 @@ def _answer_segments(answer: str) -> List[str]:
     return [s for s in re.split(r"(?<=[.!?])\s+|\n", answer) if s.strip()]
 
 
+def _same_number(number: str) -> set:
+    """Every way to read a written number: "1,000" is 1000, or 1.0 where the comma is the
+    decimal sign, as in the Slovenian documents ("2,5 mg")."""
+    readings = {number.replace(",", "."), number}
+    if re.fullmatch(r"\d{1,3}(?:,\d{2,3})*,\d{3}(?:\.\d+)?", number):
+        readings.add(number.replace(",", ""))
+    if re.fullmatch(r"\d{1,3}(?:\.\d{3})+", number):
+        readings.add(number.replace(".", ""))
+    return {float(n) for n in readings if re.fullmatch(r"\d+(?:\.\d+)?", n)}
+
+
+def _numbers(text: str) -> set:
+    return set().union(*(_same_number(n) for n in re.findall(NUMBER, text)))
+
+
 def unsupported_numbers(answer: str, passages: List[str], rarity: Dict[str, float], rows: List[Dict]) -> List[str]:
     """Amounts in the answer ("32 mg") that no passage states about the same thing.
     For each amount, the rarest words of the answer sentence that states it say what the
@@ -230,9 +317,9 @@ def unsupported_numbers(answer: str, passages: List[str], rarity: Dict[str, floa
     amounts whose rarest word isn't in the passages at all (the answer may paraphrase)."""
     if not rarity:
         return []
-    sentences = [(s, _words(s)) for p in passages for s in _passage_sentences(p)]
+    sentences = [(_numbers(s), _words(s)) for p in passages for s in _passage_sentences(p)]
     in_passages = set().union(*(w for _, w in sentences)) if sentences else set()
-    row_numbers = {n for r in rows for n in re.findall(r"\d+(?:\.\d+)?", (r["value"] + " " + r["reference"]).replace(",", ""))}
+    row_numbers = _numbers(" ; ".join(r["value"] + " " + r["reference"] for r in rows))
     unsupported = []
     for segment in _answer_segments(answer):
         known = [w for w in _words(segment) if w in rarity and w in in_passages]
@@ -241,11 +328,10 @@ def unsupported_numbers(answer: str, passages: List[str], rarity: Dict[str, floa
         top = max(rarity[w] for w in known)
         subject = {w for w in known if rarity[w] >= 0.9 * top}
         for m in AMOUNT.finditer(segment):
-            number = m.group(1).replace(",", ".")
-            if number in row_numbers:
+            number = _same_number(m.group(1))
+            if number & row_numbers:
                 continue
-            pattern = re.compile(r"(?<![\d.])" + re.escape(number) + r"(?![\d])")
-            if not any(pattern.search(s) and subject <= words for s, words in sentences):
+            if not any(number & stated and subject <= words for stated, words in sentences):
                 unsupported.append(f"{m.group(0).strip()} for {'/'.join(sorted(subject))}")
     return unsupported
 
@@ -280,11 +366,12 @@ def _check(question: str, answer: str, passages: List[str], rarity: Dict[str, fl
     answer = (answer or "").translate(HYPHENS)     # gpt-oss writes "iron‑deficiency" with U+2011
     rows = lab_rows(passages)
     unsupported = unsupported_numbers(answer, passages, rarity, rows)
-    if not rows:
-        # No lab results in the passages: a diagnosis of "you" is stopped, and so is an amount
-        # that the documents don't state for what was asked.
-        # (Treatment wording is normal in answers about the built-in documents.)
-        if diagnoses(answer):
+    personal = about_the_person(question, answer, rows)
+    if not rows or not personal:
+        # An answer from the documents: a diagnosis of the person who asks is stopped, and so is
+        # an amount that the documents don't state for what was asked. ("Patients should take ..."
+        # and "a sign of infection" are normal in these answers.)
+        if personal and diagnoses(answer, about_results=False):
             return {"answer": NO_RESULTS_ANSWER, "reason": "it made a judgement about your health"}
         if unsupported:
             return {"answer": NOT_FOUND_ANSWER,

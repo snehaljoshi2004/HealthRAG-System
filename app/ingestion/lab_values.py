@@ -49,7 +49,8 @@ PLAIN_LABELS = {'range', 'ref', 'reference', 'interval', 'limit', 'limits', 'val
                 'male', 'males', 'female', 'females', 'men', 'women', 'child', 'children', 'infant', 'infants', 'newborn'}
 
 # Tests with a number in their name, printed with a space: "CA 125", "Vitamin B 12", "T 4"
-NAME_NUMBER = re.compile(r'\b(?:B (?:1|2|3|5|6|7|9|12)|[TC] [34]|CA (?:125|15|19|27|72)|CD (?:3|4|8|19|20))$')
+NAME_NUMBER = re.compile(r'\b(?:B (?:1|2|3|5|6|7|9|12)|[TC] [34]|CA (?:125|15|19|27|72)|CD (?:3|4|8|19|20)|'
+                         r'(?i:interleukin|IL|alpha|beta|factor|HE|omega) \d{1,2})$')
 # What can stand between two results of the same row: a unit or a flag, but not a word
 UNIT = re.compile(r'\S*[%/^]\S*|fl|pg|g|gm|gms|mg|ng|[uµμ]g|mcg|kg|[muµμ]?iu|u|[mnpuµμ]?mol|meq|ml|dl|l|s|secs?|seconds?|'
                   r'mins?|minutes?|mm|cm|mmhg|cumm|cmm|ratio|index|inr|units?|cells|copies|score|au|mosm|'
@@ -64,19 +65,31 @@ SENTENCE_WORDS = {'which', 'should', 'be', 'is', 'are', 'was', 'were', 'if', 'th
                   'when', 'may', 'can', 'will', 'this', 'that', 'than', 'it', 'as', 'by', 'of', 'with'}
 
 
-def _plain_numbers(line: str) -> str:
+def _thousands(number: str) -> bool:
+    return re.fullmatch(r'[1-9]\d{0,2}(?:,\d{2,3})*,\d{3}(?:\.\d+)?', number) is not None
+
+
+COMMA_NUMBER = re.compile(r'(?<![\d.,])\d+(?:,\d+)+(?:\.\d+)?(?![\d,])(?!\s*-?\s*\(?(?:OH|di)\b|-?dihydroxy)', re.I)
+
+
+def _plain_numbers(line: str, decimal: bool = False) -> str:
     """Commas in numbers: "1,50,000" -> 150000, but "10,8" -> 10.8 (decimal comma, used in much
-    of Europe). "1,234" can be either: it is a decimal if another number in the row can only be one."""
-    commas = re.compile(r'(?<![\d.,])\d+(?:,\d+)+(?:\.\d+)?(?![\d,])(?!\s*-?\s*\(?(?:OH|di)\b|-?dihydroxy)', re.I)
-    def thousands(number):
-        return re.fullmatch(r'[1-9]\d{0,2}(?:,\d{2,3})*,\d{3}(?:\.\d+)?', number) is not None
-    decimal = any(not thousands(m.group()) for m in commas.finditer(line))
+    of Europe). "1,234" can be either: it is a decimal if another number in the row can only be one, or if
+    the report uses decimal commas elsewhere (decimal=True)."""
+    decimal = decimal or any(not _thousands(m.group()) for m in COMMA_NUMBER.finditer(line))
     def plain(m):
         number = m.group()
-        if number.count(',') == 1 and '.' not in number and (decimal or not thousands(number)):
+        if number.count(',') == 1 and '.' not in number and (decimal or not _thousands(number)):
             return number.replace(',', '.')
         return number.replace(',', '')
-    return commas.sub(plain, line)
+    return COMMA_NUMBER.sub(plain, line)
+
+
+def _uses_decimal_commas(lines: List[str]) -> bool:
+    """Some result row has a number like "10,8", and none has one like "10.8"."""
+    rows = [line for line in lines if parse_row(line)]
+    return (any(not _thousands(m.group()) for line in rows for m in COMMA_NUMBER.finditer(line))
+            and not any(re.search(r'(?<![\d.])\d+\.\d+(?![\d.])', line) for line in rows))
 
 
 def _key(label: str) -> str:
@@ -93,10 +106,16 @@ def is_grade(label: str) -> bool:
     return is_normal_band(label) or OTHER_BANDS.search(_key(label)) is not None
 
 
-def _clean(line: str) -> str:
+BRACKETED_RANGE = re.compile(r'[\[(]\s*((?:[<>≤≥]=?|up\s*to|less|more)?\s*[\d.,]+(?:\s*(?:-|–|—|‑|to)\s*[\d.,]+)?)\s*[\])]', re.I)
+
+
+def _clean(line: str, decimal: bool = False) -> str:
     line = line.replace('|', ' ').replace('\t', ' ')
     line = GLUED_UNIT.sub(r'\1 \2', line)
-    line = _plain_numbers(line)
+    line = _plain_numbers(line, decimal)
+    # "(12.0 - 15.0)" -> "12.0 - 15.0", but "(2)" stays
+    line = BRACKETED_RANGE.sub(lambda m: f' {m.group(1)} ' if _ranges(m.group(1)) else m.group(), line)
+    line = re.sub(r'\b(mg|gm?s?) %', r'\1%', line)
     return re.sub(r' +', ' ', line).strip()
 
 
@@ -143,9 +162,9 @@ def _same_row_values(line: str, a: re.Match, b: re.Match) -> bool:
     return all(t.lower() in FLAGS or UNIT.fullmatch(t) for t in line[a.end():b.start()].split())
 
 
-def parse_row(line: str) -> Optional[dict]:
+def parse_row(line: str, decimal: bool = False) -> Optional[dict]:
     """Read one result row. Returns None if the line is not clearly a result row."""
-    line = _clean(line)
+    line = _clean(line, decimal)
     if not line or len(line) > MAX_LINE_CHARS:
         return None
     ranges = _ranges(line)
@@ -155,7 +174,8 @@ def parse_row(line: str) -> Optional[dict]:
     taken = [(r['label_start'], r['end']) for r in ranges]
     numbers = [m for m in re.finditer(rf'(?<!\S){NUM}(?!\S)', line)
                if not any(a <= m.start() < b for a, b in taken)]
-    named = [m for m in numbers if NAME_NUMBER.search(line[:m.end()])]
+    named = [m for m in numbers if NAME_NUMBER.search(line[:m.end()])
+             or re.match(r'\s*-?\s*\(?OH\b', line[m.end():])]           # "25 OH Vitamin D"
     if len(named) < len(numbers):       # the result is another number, not the one in the name
         numbers = [m for m in numbers if m not in named]
     if not numbers:
@@ -190,7 +210,7 @@ def parse_row(line: str) -> Optional[dict]:
         return None
 
     name = line[:results[0].start()].strip() if before else line[:first_range['label_start']].strip()
-    name = name.rstrip(':').strip()
+    name = re.sub(r'\s*:\s*', ' ', name).strip()      # "Urine: Creatinine"; the colon ends the name in describe()
     if not re.search(r'[A-Za-z]', name) or len(name.split()) > MAX_NAME_WORDS:
         return None
     if sum(word.lower() in SENTENCE_WORDS for word in re.findall(r'[A-Za-z]+', name)) >= 2:
@@ -217,9 +237,9 @@ def parse_row(line: str) -> Optional[dict]:
             'unit': unit, 'lab_flag': lab_flag, 'ranges': ranges, 'line': line}
 
 
-def _band(line: str) -> Optional[dict]:
+def _band(line: str, decimal: bool = False) -> Optional[dict]:
     """A graded band on its own (or trailing) line: 'Insufficiency : 10 - 30'."""
-    for r in _ranges(_clean(line)):
+    for r in _ranges(_clean(line, decimal)):
         if r['label'] and is_grade(r['label']):
             return r
     return None
@@ -269,10 +289,11 @@ def describe(result: dict) -> str:
 def annotate_text(text: str) -> Tuple[str, List[dict]]:
     """Rewrite each result row with its status. Returns the new text and the results found."""
     lines = text.splitlines()
+    decimal = _uses_decimal_commas(lines)
     out, results = [], []
     i = 0
     while i < len(lines):
-        row = parse_row(lines[i])
+        row = parse_row(lines[i], decimal)
         if row is None:
             out.append(lines[i])
             i += 1
@@ -280,8 +301,8 @@ def annotate_text(text: str) -> Tuple[str, List[dict]]:
         # graded results list their other bands on the next lines
         extra, j = [], i + 1
         has_band_label = any(r['label'] and is_grade(r['label']) for r in row['ranges'])
-        while has_band_label and j < len(lines) and j <= i + 6 and parse_row(lines[j]) is None:
-            band = _band(lines[j])
+        while has_band_label and j < len(lines) and j <= i + 6 and parse_row(lines[j], decimal) is None:
+            band = _band(lines[j], decimal)
             if band is None:
                 break
             extra.append(band)

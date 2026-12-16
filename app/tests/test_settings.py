@@ -116,3 +116,26 @@ def test_number_below_the_minimum_is_refused():
     assert settings.number("X_TEST", 5) == 0
     with pytest.raises(ValueError, match="X_TEST must be at least 1"):
         settings.number("X_TEST", 5, minimum=1)
+
+
+def test_env_file_in_the_old_windows_encoding(tmp_path):
+    load(tmp_path, "# clé Groq\nLLM_MODEL=mistral\n".encode("cp1252"))
+    assert settings.text("LLM_MODEL") == "mistral"
+
+
+def test_secret_with_dollar_signs_is_kept_as_it_is(tmp_path):
+    load(tmp_path, b"FLASK_SECRET_KEY=ab${HOME}cd$x\n")
+    assert settings.text("FLASK_SECRET_KEY") == "ab${HOME}cd$x"
+
+
+def test_number_above_the_maximum_is_refused():
+    os.environ["X_TEST"] = "99999"
+    with pytest.raises(ValueError, match="X_TEST must be at most 65535"):
+        settings.number("X_TEST", 5000, maximum=65535)
+
+
+def test_output_to_a_file_on_windows_does_not_stop_the_app():
+    env = {**os.environ, "PYTHONIOENCODING": "cp1252"}
+    run = subprocess.run([sys.executable, "-c", "from app import settings; print('\\u2705 Bu\\u010da')"],
+                         cwd=TOP, capture_output=True, env=env)
+    assert run.returncode == 0 and b"? Bu?a" in run.stdout

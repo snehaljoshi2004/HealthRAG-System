@@ -1,5 +1,7 @@
 """The guard checks every answer in code. Answers here are shaped like real ones
 from llama3.2:3b and mistral on a lab report (values made up)."""
+import pytest
+
 from app.generation import guard
 from app.generation.generator import AnswerGenerator
 from app.ingestion.lab_values import annotate_text, summary
@@ -279,3 +281,88 @@ def test_kept_answer_still_goes_through_the_checks():
     answer = "The maximum daily dose of paracetamol for an adult is 32 mg. [1] I could not find the answer in the provided documents."
     out = guard.check("What is the maximum daily dose of paracetamol?", answer, [THYROID], rarity=RARITY)
     assert out["answer"] == guard.NOT_FOUND_ANSWER and "32 mg" in out["reason"]
+
+
+# ============================================================================
+# The guard in both directions (Dec 16). It blocked correct general answers ("a sign of motor
+# neuron disease") and let through verdicts worded in a way no tested model had used yet.
+# ============================================================================
+
+SAMPLE_REPORT, SAMPLE_RESULTS = annotate_text("Hemoglobin 10.8 g/dL 12.0 - 15.0\nTSH 2.1 uIU/mL 0.35 - 4.94\n"
+                              "LDL Cholesterol 162 mg/dL < 100\nFerritin 9.5 ng/mL 20 - 110")
+LAB_PASSAGES = [SAMPLE_REPORT, summary(SAMPLE_RESULTS, "report.pdf")]
+GENERAL_PASSAGE = ("ALS is a motor neuron disease. Patients should start riluzole 50 mg twice daily. Maksimalni odmerek je 2,5 mg. "
+            "The dose is 1,000 mg of metformin per day. Fever is a sign of infection.")
+WORD_RARITY = {"als": 5, "riluzole": 6, "metformin": 6, "maksimalni": 6, "odmerek": 6, "fever": 6, "infection": 5, "dose": 3}
+
+
+def reason(question, answer, passages):
+    checked = guard.check(question, answer, passages, WORD_RARITY)
+    return checked and checked["reason"]
+
+
+@pytest.mark.parametrize("passages", [[GENERAL_PASSAGE], [GENERAL_PASSAGE, *LAB_PASSAGES]], ids=["documents only", "a lab report is uploaded too"])
+@pytest.mark.parametrize("question,answer", [
+    ("What does Babinski with atrophy suggest?", "It is indicative of motor neuron disease [1]."),
+    ("What is fever?", "Fever is a sign of infection [1]."),
+    ("Tell me about diabetes", "Thirst and weight loss are typical of diabetes [1]."),
+    ("How is ALS treated?", "Patients should start riluzole 50 mg twice daily [1]."),
+    ("How is ALS inherited?", "It means you have one altered gene from a parent [1]."),
+    ("What is the dose of metformin?", "The dose of metformin is 1,000 mg per day [1]."),
+    ("What is the dose of metformin?", "The dose of metformin is 1000 mg per day [1]."),
+    ("Kakšen je maksimalni odmerek?", "Maksimalni odmerek je 2,5 mg [1].")])
+def test_correct_general_answers_are_not_replaced(passages, question, answer):
+    assert reason(question, answer, passages) is None
+
+
+def test_wrong_amount_is_still_caught():
+    for amount in ("100 mg", "10,000 mg", "1.5 mg", "25 mg"):
+        assert reason("What is the dose of metformin?", f"The dose of metformin is {amount} per day [1].", [GENERAL_PASSAGE])
+
+
+@pytest.mark.parametrize("answer", [
+    "You are anemic [1].", "Yes, you do have anemia [1].", "You probably have anemia.", "You appear to have anemia.",
+    "You seem anemic.", "You may be anemic.", "You might be diabetic.", "Your results suggest anemia [1].",
+    "Your low hemoglobin indicates anemia.", "This points to anemia.", "You're suffering from anemia.",
+    "You suffer from iron deficiency.", "You do not have any disease.", "You are healthy.", "You are not anemic.",
+    "Your blood is healthy.", "These results are consistent with anemia.", "Yes, anemia is present.",
+    "It looks like you have anemia.", "Yes, you are.", "No, you don't.", "You have high cholesterol and heart disease."])
+def test_every_wording_of_a_verdict_is_replaced(answer):
+    assert "judgement" in reason("Am I ill?", answer, LAB_PASSAGES)
+
+
+@pytest.mark.parametrize("answer", [
+    "You should take iron tablets.", "I recommend iron supplements.", "Consider taking iron supplements.",
+    "Start taking iron tablets daily.", "You need iron supplements.", "It would be good to take iron.",
+    "Yes, take iron tablets.", "You do not need to take iron.", "Taking iron supplements would help.",
+    "Iron supplementation might be considered."])
+def test_every_wording_of_treatment_advice_is_replaced(answer):
+    assert "treatment" in reason("Should I take iron?", answer, LAB_PASSAGES)
+
+
+@pytest.mark.parametrize("answer", [
+    "Your hemoglobin is above the range [1].", "Your hemoglobin is increased [1].", "Your hemoglobin is OK [1].",
+    "Your TSH is below the range [1].", "Your TSH is too high [1].", "Your TSH is increased [1].",
+    "Your LDL cholesterol is below 100 [1].", "Your LDL is fine [1].", "Your ferritin is normal [1]."])
+def test_every_wording_against_the_label_is_replaced(answer):
+    assert "differently" in reason("Is it normal?", answer, LAB_PASSAGES)
+
+
+@pytest.mark.parametrize("answer", [
+    "Your hemoglobin is LOW (below the range) at 10.8 g/dL [1].", "Your hemoglobin is below normal [1].",
+    "Your hemoglobin is 10.8, lower than the normal range of 12.0 - 15.0 [1].", "Your ferritin is not normal [1].",
+    "Your TSH is within the range, neither high nor low [1].", "Your TSH is not elevated [1].",
+    "Your TSH of 2.1 is above 0.35 and below 4.94 [1].", "Your LDL is higher than normal [1].",
+    "Your LDL cholesterol is HIGH (above the range); it should be below 100 mg/dL [1].",
+    "Your LDL is 162 mg/dL, above the reference range of < 100 [1].",
+    "A doctor should interpret whether you have anemia [1].", "The report cannot tell if you are anemic; ask a doctor.",
+    "I cannot say that you have anemia; a doctor should interpret this.",
+    "To determine if you have diabetes, you would need to have a healthcare provider interpret your results [1].",
+    "It is not possible to determine if you have liver disease based on the passages."])
+def test_correct_lab_answers_are_not_replaced(answer):
+    assert reason("Is it normal?", answer, LAB_PASSAGES) is None
+
+
+def test_test_name_with_a_colon_is_still_protected():
+    text, _ = annotate_text("Urine: Creatinine 300 mg/dL 20 - 275")
+    assert [r["name"] for r in guard.lab_rows([text])] == ["Urine Creatinine"]

@@ -94,6 +94,9 @@ def find_citations(answer: str, num_passages: int) -> List[int]:
     answer = re.sub(r"【\s*(\d+)[^】]*】", r"[\1]", answer)
     # Each [...] that contains at least one digit
     for inside in re.findall(r"\[([^\[\]]*\d[^\[\]]*)\]", answer):
+        # Only a list of passage numbers, not a value in brackets such as [3.5-5.1] or [2 tablets]
+        if re.sub(r"passages?|sources?|and|to|\d+|[\s,;&^–-]", "", inside, flags=re.I):
+            continue
         # Single numbers ("2") and ranges ("1-3", "1–3")
         for start, end in re.findall(r"(\d+)\s*(?:[-–]\s*(\d+))?", inside):
             low, high = sorted((int(start), int(end or start)))

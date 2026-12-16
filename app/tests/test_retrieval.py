@@ -107,6 +107,7 @@ def test_reranker_is_used_when_turned_on():
 def test_add_documents_skips_chunks_already_indexed():
     r = make_retriever()
     added = []
+    r.vectorstore.get = lambda **kwargs: {}
     r.vectorstore.add_documents = lambda docs: added.extend(docs)
     r._build_bm25 = lambda: (r.chunks + [{"text": d.page_content, "metadata": {}} for d in added], r.bm25)
 
@@ -239,7 +240,7 @@ def test_question_during_an_upload_sees_matching_chunks_and_index():
     r._build_bm25 = lambda: ([{"text": t, "metadata": {}} for t in texts], BM25Okapi([t.split() for t in texts]))
     r.vectorstore.add_documents = lambda docs: texts.extend(d.page_content for d in docs)
     r.vectorstore.delete = lambda ids: texts.__delitem__(slice(4, None))
-    r.vectorstore.get = lambda where, include: {"ids": texts[4:], "metadatas": [{"source": "u"}] * len(texts[4:])}
+    r.vectorstore.get = lambda **kwargs: {"ids": texts[4:], "metadatas": [{"source": "u"}] * len(texts[4:])}
     errors, done = [], threading.Event()
     def ask():
         while not done.is_set():
@@ -247,7 +248,7 @@ def test_question_during_an_upload_sees_matching_chunks_and_index():
                 r.hybrid_search("question word7", k=50)
             except Exception as e:
                 errors.append(repr(e))
-    threads = [threading.Thread(target=ask) for _ in range(3)]
+    threads = [threading.Thread(target=ask, daemon=True) for _ in range(3)]
     for t in threads:
         t.start()
     for _ in range(60):
@@ -267,8 +268,26 @@ def test_big_upload_is_added_and_removed_in_batches():
         assert len(items) <= 5461, "ChromaDB's limit"
     r.vectorstore.add_documents = limited
     r.vectorstore.delete = lambda ids: limited(ids)
-    r.vectorstore.get = lambda where, include: {"ids": list(range(6000)), "metadatas": [{"source": "big"}] * 6000}
+    r.vectorstore.get = lambda **kwargs: {"ids": list(range(6000)), "metadatas": [{"source": "big"}] * 6000}
     r._build_bm25 = lambda: (r.chunks, r.bm25)
     assert r.add_documents([Document(page_content=f"text {i}") for i in range(6000)]) == 6000
     assert r.remove_uploaded_file("big") == 6000
     assert sum(sizes) == 12000
+
+
+def test_index_rebuilt_while_the_app_is_running(monkeypatch):
+    # "python -m app.ingestion.ingestion" replaces the index; the running app then failed on
+    # every question until it was restarted (Dec 16)
+    from chromadb.errors import NotFoundError
+    from app.retrieval import retriever as module
+    r, new = make_retriever(), make_retriever()
+    r.persist_directory, r.embedding_model, r.embeddings = "folder", "model", None
+    def gone(*args, **kwargs):
+        raise NotFoundError("Collection does not exist")
+    r.vectorstore = types.SimpleNamespace(similarity_search_with_score=gone, get=gone)
+    monkeypatch.setattr(module, "check_index_model", lambda *a: None)
+    monkeypatch.setattr(module, "Chroma", lambda **kwargs: new.vectorstore)
+    r._build_bm25 = lambda: (new.chunks, new.bm25)
+    r.chunks = []
+    assert len(r.retrieve("question", k=3)) == 3
+    assert r.chunks is new.chunks

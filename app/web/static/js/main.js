@@ -1,5 +1,11 @@
 // MedQuery — main.js
 
+// Going back to a page can bring it back exactly as it was left: with the button still
+// disabled and "Searching…". Load it fresh instead.
+window.addEventListener('pageshow', function (e) {
+    if (e.persisted) location.reload();
+});
+
 document.addEventListener('DOMContentLoaded', function () {
 
     // ── Auto-hide "it worked" messages after 5s ──

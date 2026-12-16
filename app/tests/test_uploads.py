@@ -392,3 +392,11 @@ def test_every_page_has_the_tab_icon(web):
     assert 'rel="icon"' in web.client.get("/").get_data(as_text=True)
     icon = web.client.get("/static/favicon.svg")
     assert icon.status_code == 200 and icon.mimetype == "image/svg+xml"
+
+
+def test_index_being_rebuilt_gives_a_clear_message(web, monkeypatch):
+    def not_ready(*args, **kwargs):
+        raise retriever_module.IndexNotReady("No documents found.")
+    monkeypatch.setattr(web.retriever, "retrieve", not_ready)
+    response = web.client.post("/api/query", json={"question": "als"})
+    assert response.status_code == 503 and "wait a minute" in response.get_json()["error"]

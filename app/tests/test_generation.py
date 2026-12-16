@@ -194,3 +194,10 @@ def test_empty_answer_is_reported_not_shown_as_a_blank_answer(choices):
     result = answer_question(retriever, gen, "question?")
     assert result["answer"] is None and "empty answer" in result["error"]
     assert len(result["sources"]) == 1          # the passages are still shown
+
+
+@pytest.mark.parametrize("answer,cited", [
+    ("LDL [3.5-5.1] is high [2]", [2]), ("[2 tablets] daily [1]", [1]), ("result [10.8 g/dL]", []),
+    ("[passages 1 and 2]", [1, 2]), ("[Source 3]", [3]), ("[1;2]", [1, 2]), ("[" + "1" * 5000 + "!]", [])])
+def test_values_in_brackets_are_not_citations(answer, cited):
+    assert find_citations(answer, 5) == cited

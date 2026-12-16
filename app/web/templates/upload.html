@@ -325,6 +325,15 @@ document.addEventListener('DOMContentLoaded', function() {
     uploadForm.addEventListener('submit', function(e) {
         if (!fileInput.files.length) { e.preventDefault(); alert('Please select files to upload.'); return; }
 
+        // Checked here too: the server drops the connection of a too large upload, and the
+        // browser then shows an error page instead of the server's message
+        const size = Array.from(fileInput.files).reduce((sum, f) => sum + f.size, 0);
+        if (size > 16 * 1024 * 1024) {
+            e.preventDefault();
+            alert('These files are ' + (size / 1048576).toFixed(1) + ' MB together. The limit is 16 MB per upload: upload fewer at once.');
+            return;
+        }
+
         // Let the browser submit the form normally: the server replies with the
         // upload page and one message per file. Meanwhile, show that it's working.
         progressContainer.style.display = 'block';

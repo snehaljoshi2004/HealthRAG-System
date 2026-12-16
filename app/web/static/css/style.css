@@ -229,6 +229,9 @@ textarea.form-control { resize: vertical; min-height: 110px; line-height: 1.65; 
 
 /* ── Buttons ── */
 .btn {
+  display: inline-flex;       /* text centred, also next to a taller button */
+  align-items: center;
+  justify-content: center;
   font-family: 'DM Sans', sans-serif;
   font-weight: 500;
   border-radius: var(--radius-sm);

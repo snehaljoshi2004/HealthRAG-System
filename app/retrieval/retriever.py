@@ -3,6 +3,8 @@ import os
 import re
 import threading
 import numpy as np
+from chromadb.api.shared_system_client import SharedSystemClient
+from chromadb.errors import ChromaError
 from typing import Dict, List, Tuple
 from rank_bm25 import BM25Okapi
 from langchain_chroma import Chroma
@@ -92,18 +94,22 @@ def index_model(persist_directory: str):
     return LEGACY_EMBEDDING_MODEL if os.path.isdir(persist_directory) else None
 
 
+class IndexNotReady(RuntimeError):
+    """There is no usable index: not built yet, being rebuilt, or built with another model."""
+
+
 def check_index_model(persist_directory: str, model_name: str) -> None:
     """Searching an index with a different model gives meaningless results and no error,
     so refuse to start instead."""
     built_with = index_model(persist_directory)
     if (built_with and built_with != model_name
             and not os.path.exists(os.path.join(persist_directory, INDEX_MODEL_FILE))):
-        raise RuntimeError(
+        raise IndexNotReady(
             f"The index in {persist_directory} doesn't say which model built it: either building it "
             f"was interrupted, or it is from before December 2026 (built with {built_with}). "
             f"Rebuild it with: python -m app.ingestion.ingestion")
     if built_with and built_with != model_name:
-        raise RuntimeError(
+        raise IndexNotReady(
             f"The index in {persist_directory} was built with {built_with}, but EMBEDDING_MODEL is "
             f"{model_name}. Rebuild it with: python -m app.ingestion.ingestion "
             f"(or set EMBEDDING_MODEL back to {built_with}).")
@@ -127,7 +133,7 @@ class HybridRetriever:
         # Checked before ChromaDB opens the folder: opening a missing one creates an empty index,
         # which the next start would mistake for an old one
         if not os.path.isdir(persist_directory):
-            raise RuntimeError(f"No index found in {persist_directory}. "
+            raise IndexNotReady(f"No index found in {persist_directory}. "
                                "Build it first: python -m app.ingestion.ingestion")
         check_index_model(persist_directory, self.embedding_model)
         self.embeddings = embeddings or load_embeddings(self.embedding_model, self.device)
@@ -152,6 +158,25 @@ class HybridRetriever:
         
         logger.info("✓ Hybrid retriever ready!")
     
+    def _try(self, use_index):
+        """Run use_index(). If the index was rebuilt (python -m app.ingestion.ingestion) while the
+        app is running, the old one is gone: open the new one and try again. While it is still
+        being built, IndexNotReady is raised."""
+        try:
+            return use_index()
+        except ChromaError:
+            logger.info("The index has changed on disk: opening it again")
+        try:
+            with self._lock:
+                SharedSystemClient.clear_system_cache()     # ChromaDB's own connection to the old index
+                check_index_model(self.persist_directory, self.embedding_model)
+                self.vectorstore = Chroma(persist_directory=self.persist_directory, embedding_function=self.embeddings)
+                self.chunks, self.bm25 = self._build_bm25()
+            return use_index()
+        except ChromaError as e:
+            logger.error(f"The index can't be read: {e}")
+            raise IndexNotReady("The search index can't be read. Build it again: python -m app.ingestion.ingestion.")
+
     def _build_bm25(self) -> Tuple[List[Dict], BM25Okapi]:
         """Build the BM25 index from every chunk in ChromaDB"""
         logger.info("Creating BM25 index from chunks...")
@@ -169,7 +194,7 @@ class HybridRetriever:
             })
         
         if not chunks:
-            raise RuntimeError(
+            raise IndexNotReady(
                 f"No documents found in {self.persist_directory}. "
                 "Build the index first: python -m app.ingestion.ingestion"
             )
@@ -191,7 +216,7 @@ class HybridRetriever:
     
     def uploaded_chunk_counts(self) -> Dict[str, int]:
         """Number of chunks in ChromaDB for each uploaded file (by stored file name)"""
-        data = self.vectorstore.get(where={'uploaded': True}, include=['metadatas'])
+        data = self._try(lambda: self.vectorstore.get(where={'uploaded': True}, include=['metadatas']))
         counts = {}
         for metadata in data['metadatas']:
             name = self._file_name(metadata.get('source'))
@@ -205,7 +230,7 @@ class HybridRetriever:
         Returns how many chunks were removed.
         """
         with self._lock:
-            data = self.vectorstore.get(where={'uploaded': True}, include=['metadatas'])
+            data = self._try(lambda: self.vectorstore.get(where={'uploaded': True}, include=['metadatas']))
             ids = [chunk_id for chunk_id, metadata in zip(data['ids'], data['metadatas'])
                    if self._file_name(metadata.get('source')) == stored_name]
             for start in range(0, len(ids), self.BATCH):
@@ -222,6 +247,7 @@ class HybridRetriever:
         Returns how many chunks were added.
         """
         with self._lock:
+            self._try(lambda: self.vectorstore.get(limit=1))        # is the index still there?
             existing = {chunk['text'] for chunk in self.chunks}
             new_chunks = []
             for chunk in chunks:
@@ -266,12 +292,11 @@ class HybridRetriever:
         Returns the candidates sorted by RRF score, best first.
         """
         candidates = {}  # chunk text -> candidate
+        # Vector search (rank 1 = closest in meaning)
+        vector_results = self._try(lambda: self.vectorstore.similarity_search_with_score(
+            query, k=k, **({} if include_uploads else {'filter': {'uploaded': {'$ne': True}}})))
         with self._lock:
             chunks, bm25 = self.chunks, self.bm25       # two that belong together
-
-        # Vector search (rank 1 = closest in meaning)
-        vector_results = self.vectorstore.similarity_search_with_score(
-            query, k=k, **({} if include_uploads else {'filter': {'uploaded': {'$ne': True}}}))
         for rank, (doc, _distance) in enumerate(vector_results, 1):
             candidates[doc.page_content] = {
                 'document': doc,

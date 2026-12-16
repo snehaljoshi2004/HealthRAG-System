@@ -12,6 +12,7 @@ All settings are listed in the README. Rules, the same for every setting:
 """
 import io
 import os
+import sys
 
 from dotenv import load_dotenv
 
@@ -23,20 +24,27 @@ ON, OFF = ("1", "true", "yes", "on"), ("0", "false", "no", "off")
 def load_env_file(path) -> None:
     """Load a .env file however Windows saved it. Notepad can put an invisible mark (BOM)
     at the start, which would become part of the first setting's name; PowerShell 5's ">"
-    writes UTF-16."""
+    writes UTF-16. Older programs use the Windows encoding, which differs for letters like é."""
     if not os.path.isfile(path):
         return
     with open(path, "rb") as f:
         data = f.read()
-    utf16 = data.startswith((b"\xff\xfe", b"\xfe\xff"))
-    load_dotenv(stream=io.StringIO(data.decode("utf-16" if utf16 else "utf-8-sig")))
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        content = data.decode("utf-16", errors="replace")
+    else:
+        try:
+            content = data.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            content = data.decode("cp1252", errors="replace")
+    # interpolate=False: a "${...}" inside a key stays as it is
+    load_dotenv(stream=io.StringIO(content), interpolate=False)
 
 
 def text(name: str, default: str = "") -> str:
     return os.getenv(name, "").strip() or default
 
 
-def number(name: str, default: int, minimum: int = 0) -> int:
+def number(name: str, default: int, minimum: int = 0, maximum: int = None) -> int:
     value = text(name)
     if not value:
         return default
@@ -44,6 +52,8 @@ def number(name: str, default: int, minimum: int = 0) -> int:
         raise ValueError(f"Setting {name} must be a whole number like {default}, not {value!r}")
     if int(value) < minimum:
         raise ValueError(f"Setting {name} must be at least {minimum}, not {value}")
+    if maximum is not None and int(value) > maximum:
+        raise ValueError(f"Setting {name} must be at most {maximum}, not {value}")
     return int(value)
 
 
@@ -58,3 +68,9 @@ def flag(name: str) -> bool:
 
 
 load_env_file(paths.ENV_FILE)
+
+# Windows writes output that goes to a file ("python -m app.web.app > log.txt") in an old encoding
+# without ✅ or č, and Python stops with an error. Show "?" for such a character instead.
+for stream in (sys.stdout, sys.stderr):
+    if hasattr(stream, "reconfigure"):
+        stream.reconfigure(errors="replace")

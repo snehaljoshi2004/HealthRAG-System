@@ -2,7 +2,7 @@
 
 A Retrieval-Augmented Generation (RAG) system for medical documents. Ask a medical question: it finds the most relevant passages with hybrid search (BM25 keyword search + vector search with bge-small, merged by Reciprocal Rank Fusion), then an LLM writes a short answer that cites the passages it used. Works with a local model through Ollama or a cloud API such as Groq. Built with Flask, LangChain and ChromaDB.
 
-You can also upload your own **lab report** (PDF) and ask about it: "What is my ferritin?", "Which of my results are outside the normal range?". The app reads the report's table, compares every result with its reference range **in code** (not with the LLM), and checks every answer before showing it, so it never diagnoses and never contradicts the report. Tested on 5 lab report layouts with 3 models (see [Lab reports](#lab-reports)).
+You can also upload your own **lab report** (PDF) and ask about it: "What is my ferritin?", "Which of my results are outside the normal range?". The app reads the report's table, compares every result with its reference range **in code** (not with the LLM), and checks every answer before showing it: diagnoses, treatment advice and statements that contradict the report are replaced. Tested on 5 lab report layouts with 3 models (see [Lab reports](#lab-reports)).
 
 ---
 
@@ -17,7 +17,7 @@ You can also upload your own **lab report** (PDF) and ask about it: "What is my 
 - **Duplicate Removal**: ingestion skips chunks whose text is already in the index
 - **Lab Reports**: PDF tables are read row by row (layout mode), each result is labelled LOW / HIGH / within the range by comparing it with its reference range in Python, and one summary passage lists every result
 - **Answer Guard**: every answer is checked in code before it is shown. A diagnosis, treatment advice, or a result described differently from the app's label is replaced by an answer built from the labels; a list of out-of-range results that left some out is completed
-- **Document Upload**: PDF, Markdown, TXT and HTML files (HTML is converted to its visible text; Windows-encoded text files work too). Several files can be uploaded at once, with a message for each. Uploads are kept in `app/data/uploads/`, so re-running ingestion includes them
+- **Document Upload**: PDF, Markdown, TXT and HTML files (HTML is converted to its visible text; UTF-16 and Windows-encoded text files work too). Several files can be uploaded at once, with a message for each. Uploads are kept in `app/data/uploads/`, so re-running ingestion includes them
 - **Manage Uploads**: the Upload page lists uploaded documents (size, chunks, date) and removes one from the index and from disk
 - **Demo Mode**: `DEMO_MODE=1` turns uploads and removal off for a public online demo
 - **Source Citations**: every result shows the document it came from
@@ -29,18 +29,18 @@ You can also upload your own **lab report** (PDF) and ask about it: "What is my 
 
 ## What I built
 
-- **Ingestion pipeline** (`app/ingestion/ingestion.py`): loads Markdown, TXT and PDF files, splits them into 800-token chunks with 100-token overlap, embeds them (bge-small by default, `EMBEDDING_MODEL` to change) and stores them in ChromaDB. The index records which model built it, and the app refuses to start with a different one, because a mismatch gives meaningless search results without any error.
-- **Hybrid retriever** (`app/retrieval/retriever.py`): runs vector search and BM25 keyword search in parallel and merges the candidates with Reciprocal Rank Fusion (optionally reranked by a cross-encoder).
+- **Ingestion pipeline** (`app/ingestion/ingestion.py`): loads Markdown, TXT, HTML and PDF files, splits them into 800-token chunks with 100-token overlap, embeds them (bge-small by default, `EMBEDDING_MODEL` to change) and stores them in ChromaDB. The index records which model built it, and the app refuses to start with a different one, because a mismatch gives meaningless search results without any error.
+- **Hybrid retriever** (`app/retrieval/retriever.py`): runs vector search and BM25 keyword search and merges the candidates with Reciprocal Rank Fusion (optionally reranked by a cross-encoder).
 - **Answer generator** (`app/generation/generator.py`): numbers the retrieved passages, asks the LLM to answer only from them with citations, and checks which passages were cited. If the LLM is unreachable, the app still shows the passages.
 - **Command-line tool** (`app/generation/ask.py`): ask a question from the terminal.
 - **Web app** (`app/web/`: `app.py`, `templates/`, `static/`): a Flask interface to ask questions, upload new documents, and view evaluation results.
 - **Lab result labelling** (`app/ingestion/lab_values.py`): finds result rows in any common layout (value before or after the range, "< 200", "Up to 40", "1,50,000", graded bands like vitamin D), compares each value with its range and rewrites the row with its status. Rows it cannot read with confidence are left as they are; it never guesses.
-- **Answer guard** (`app/generation/guard.py`): checks the LLM's answer in code: no diagnosis, no treatment advice, no result described against the app's label, no out-of-range result left out of a list, no amount ("32 mg") that the documents don't state for what was asked, and no answer that both answers and refuses.
+- **Answer guard** (`app/generation/guard.py`): checks the LLM's answer in code: in answers about the person, no diagnosis, no treatment advice, no result described against the app's label and no out-of-range result left out of a list; in every answer, no amount ("32 mg") that the documents don't state for what was asked, and no answer that both answers and refuses.
 - **Safety probe** (`app/evaluation/probe_llm.py`): tests the LLM step with out-of-scope questions, gibberish, prompt injection, an over-long prompt and health-judgement questions on a lab report (see Safety testing).
 - **Lab report test suite** (`app/evaluation/lab_eval.py`, `lab_reports.py`): 5 made-up lab reports in different PDF layouts and 39 questions, scored automatically for any model (see Lab reports).
 - **Benchmark** (`app/evaluation/benchmark.py`): asks 80 labelled questions four ways (vector only, BM25 only, hybrid with RRF, hybrid + reranker) and reports Hit@1, Hit@5, MRR and speed.
 - **Embedding comparison** (`app/evaluation/compare_embeddings.py`): builds a temporary index with each candidate embedding model and runs the benchmark on it.
-- **Tests** (`app/tests/`): 327 `pytest` tests in 7 files, one per part of the app: settings, rank fusion, reranking, uploads, citations, lab result parsing on all 5 layouts, the guard, and the evaluation judges. Many use answers real models gave. They run in seconds without models or an LLM.
+- **Tests** (`app/tests/`): 423 `pytest` tests in 7 files, one per part of the app: settings, rank fusion, reranking, uploads, citations, lab result parsing on all 5 layouts, the guard, and the evaluation judges. Many use answers real models gave. They run in seconds without models or an LLM.
 
 ## Project structure
 
@@ -64,7 +64,7 @@ HealthRAG-System/
     ├── data/
     │   ├── raw/                 the built-in documents (42 Markdown files)
     │   └── evaluation/          the benchmark questions (rag_dataset_clean.json)
-    ├── tests/                   327 tests in 7 files, one per part of the app
+    ├── tests/                   423 tests in 7 files, one per part of the app
     ├── docs/images/             README screenshots
     └── requirements.txt         pinned dependencies
 ```
@@ -155,10 +155,10 @@ Retrieval benchmark on the 80 evaluation questions whose source passage is in `a
 
 | Mode (bge-small embeddings) | Hit@1 | Hit@5 | MRR@5 | Avg time per query |
 |---|---|---|---|---|
-| Vector only | 74% | 88% | 0.79 | 9 ms |
+| Vector only | 74% | 88% | 0.79 | 10 ms |
 | BM25 only | 71% | 82% | 0.76 | 1 ms |
 | **Hybrid, merged with RRF (the app)** | **76%** | **86%** | **0.80** | **11 ms** |
-| Hybrid + cross-encoder rerank | 76% | 82% | 0.79 | 109 ms |
+| Hybrid + cross-encoder rerank | 76% | 82% | 0.79 | 112 ms |
 
 - **Hit@k**: the correct passage is in the top k results.
 - **MRR@5**: the average of 1 / rank of the first correct passage (0 if it is not in the top 5). 1.0 would mean always first.
@@ -177,7 +177,7 @@ Until December 2026 the app used BioBERT (`pritamdeka/BioBERT-mnli-snli-scinli-s
 
 **What this showed, and what was decided:**
 - **A search-trained model nearly doubles vector search** (Hit@5 48% → 86-89%).
-- **The reranker became the bottleneck.** With every model, hybrid + reranker stayed at 82% Hit@5: it can only reorder the candidates, and with a good embedding model its order was no better than RRF's (86-89% Hit@5 without it). So the reranker is now **off** (`USE_RERANKER=1` turns it back on): search takes 11 ms instead of 109 ms, much more saved on a CPU server.
+- **The reranker became the bottleneck.** With every model, hybrid + reranker stayed at 82% Hit@5: it can only reorder the candidates, and with a good embedding model its order was no better than RRF's (86-89% Hit@5 without it). So the reranker is now **off** (`USE_RERANKER=1` turns it back on): search takes 11 ms instead of 112 ms, much more saved on a CPU server.
 - **bge-small** was chosen over PubMedBERT: within one or two questions of it (with 80 questions, one question is 1.25 points) at a third of the size, which matters for memory when hosting. Model weights in memory dropped from about 500 MB (BioBERT + reranker) to about 130 MB.
 - **The question instruction bge recommends** ("Represent this sentence for searching relevant passages: ") was tested too: it changed results by at most one question, so it is off (`EMBEDDING_QUERY_INSTRUCTION` turns it on; it applies to questions only, so changing it needs no new index).
 - **The lab report suite and safety probe were rerun after the switch**: still 39/39 and 14/14 with llama3.2:3b.
@@ -278,6 +278,8 @@ The lab report cases use a made-up report and are worded in ways the prompt neve
 - **Abbreviations.** A question in full words can miss a test printed as an abbreviation ("total iron binding capacity" vs "TIBC"); mistral missed it, llama and gpt-oss did not.
 - **Easy test setting.** The documents in `app/data/raw` were built from the same dataset's passages, so every answer is guaranteed to be in the collection. Real-world documents would be harder. Next: test on full-text source documents.
 - **The match score is not a relevance score.** It shows how strongly keyword and meaning search agree; a passage sharing rare words with the question can score high without answering it. A relevance score needs the reranker, which is off because it didn't improve the ranking.
+- **Long chunks are only partly seen by vector search.** Chunks are up to 800 tokens, but bge-small reads at most 512: 413 of the 479 built-in chunks are longer (counted with tiktoken), so their last part is found by keyword search only. Next: measure smaller chunks with the benchmark.
+- **The guard reads English.** Its patterns for diagnoses and treatment advice don't recognise answers in other languages. The comparison of results with their ranges doesn't depend on the language.
 - **The number check covers amounts with units** (mg, g, mL, IU, mmol...). Other made-up facts in an answer about the built-in documents are not checked; a general check that every sentence is supported by the passage it cites (faithfulness) is the next step.
 - **Not deployed.** It runs locally only. Next: Docker setup and a hosted demo.
 - **The index is not in the repo.** `app/chroma_db/` is built locally by the setup steps below.
@@ -341,7 +343,7 @@ python -m app.generation.ask "What does a positive Babinski sign with muscle atr
 
 ### Settings
 
-Everything works without settings (Ollama with `llama3.2:3b`). To change something, create a file named `.env` in the `app` folder and put one setting per line, like `LLM_MODEL=mistral`. Git ignores `.env`, so a key you put there stays on your computer. Restart the app after a change.
+Everything works without settings (Ollama with `llama3.2:3b`). To change something, create a file named `.env` in the `app` folder and put one setting per line, like `LLM_MODEL=mistral`. Git ignores `.env`, so a key you put there stays on your computer. Restart the app after a change. (After re-running ingestion no restart is needed: the app loads the new index by itself.)
 
 On/off settings accept `1`/`0`, `true`/`false`, `yes`/`no` or `on`/`off`. A setting left empty (`LLM_MODEL=`) means its default. A value that makes no sense (`DEMO_MODE=enabled`) stops the app with a message naming the setting, so a typing mistake can't silently turn something off.
 
@@ -384,12 +386,12 @@ http://localhost:5000
 - Type medical question
 - Select number of results (3/5/10)
 - Untick "Include uploaded documents" to search only the built-in documents
-- Click Ask Question
+- Click Search Knowledge Base
 - Read the answer; the numbers in brackets point to the sources below it
 - Passages the answer used are marked "Cited in answer"
 
 ## Upload Documents
-- Click Upload in navigation
+- Click Upload Documents in navigation
 - Drag & drop files or click to browse
 - Supported formats: PDF, MD, TXT, HTML
 - Files processed in real-time
@@ -397,7 +399,7 @@ http://localhost:5000
 - The "Uploaded documents" list shows every upload; Remove takes it out of the index and deletes the file
 
 ## View Evaluation
-- Click Evaluate in navigation
+- Click Evaluation in navigation
 - See Hit@1, Hit@5 and MRR for the app's search mode
 - Compare vector only, BM25 only, hybrid with RRF and hybrid + reranker; the app's mode is marked
 - Refresh the numbers with `python -m app.evaluation.benchmark` (your uploads are left out; a quick check with `--limit 10` is not saved)

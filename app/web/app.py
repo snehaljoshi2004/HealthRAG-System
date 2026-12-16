@@ -1,7 +1,7 @@
 # app.py
 from flask import Flask, render_template, request, jsonify, redirect, url_for, flash, session
 from app import settings
-from app.retrieval.retriever import HybridRetriever
+from app.retrieval.retriever import HybridRetriever, IndexNotReady
 from app.ingestion.ingestion import HealthcareDocumentIngestor
 from app.generation.generator import AnswerGenerator, answer_question
 from app.paths import RESULTS_DIR, UPLOADS_DIR
@@ -290,6 +290,7 @@ def results():
                          model=result['model'],
                          results=formatted_results,
                          result_count=len(formatted_results),
+                         used=result['used'],
                          score_help=("Relevance from the reranker (0-1)" if retriever.use_reranker else
                                      "Match score (0-1): how highly keyword search and meaning search both "
                                      "ranked this passage. Above 0.5 means both searches found it."))
@@ -322,6 +323,11 @@ def api_query():
         s['content'] = s['content'][:500]  # Limit content length
     return jsonify(result)
 
+@app.errorhandler(IndexNotReady)
+def index_not_ready(error):
+    """The index is being rebuilt, or was built with another model: say so, not just "error 500" """
+    return jsonify({'error': f'{error} If it is being built right now, wait a minute and reload.'}), 503
+
 @app.errorhandler(413)
 def file_too_large(error):
     """Uploads over MAX_CONTENT_LENGTH: show a message instead of a bare error page"""
@@ -338,5 +344,5 @@ if __name__ == '__main__':
     app.run(
         debug=settings.flag('FLASK_DEBUG'),
         host=settings.text('HOST', '127.0.0.1'),
-        port=settings.number('PORT', 5000, minimum=1),
+        port=settings.number('PORT', 5000, minimum=1, maximum=65535),
     )

@@ -1,9 +1,9 @@
 """Compare embedding models on the retrieval benchmark.
 
 The embedding model turns text into vectors for the "vector" half of hybrid search.
-The current one, BioBERT fine-tuned on NLI/STS (sentence similarity), is the weakest
-part of retrieval: vector search alone finds the right passage in the top 5 for
-only 48% of questions. This script tries other models and also reports their size,
+Until December 2026 it was BioBERT, trained for sentence similarity: vector search alone
+found the right passage in the top 5 for only 48% of questions. This comparison is why it
+was replaced by bge-small. It also reports each model's size,
 because a smaller model needs less memory (which decides where the app can be hosted).
 
 For each model it:

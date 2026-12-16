@@ -121,7 +121,7 @@ def load_questions(limit=None):
     return answerable, skipped
 
 
-# ---------- The three retrieval modes ----------
+# ---------- The four retrieval modes ----------
 
 def search_vector(retriever, question, k):
     results = retriever.vectorstore.similarity_search_with_score(question, k=k)

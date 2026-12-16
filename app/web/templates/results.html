@@ -6,7 +6,7 @@
 <div class="page-hero">
     <div class="container">
         <h1><i class="fas fa-book-open me-2" style="font-size:1.3rem;opacity:.9;"></i>Answer</h1>
-        <p>Generated from {{ result_count }} passage{{ 's' if result_count != 1 }} found in the knowledge base.</p>
+        <p>{{ result_count }} passage{{ 's' if result_count != 1 }} found in the knowledge base{% if used and used < result_count %}; the answer uses the best {{ used }}{% endif %}.</p>
     </div>
 </div>
 {% endblock %}

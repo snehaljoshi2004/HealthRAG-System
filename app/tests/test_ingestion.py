@@ -61,7 +61,7 @@ def test_upload_uses_layout_and_keeps_metadata(tmp_path):
     make_pdf(pdf, REPORT)
     ingestor = HealthcareDocumentIngestor.__new__(HealthcareDocumentIngestor)
     docs = ingestor.load_file(str(pdf), display_name="report.pdf", uploaded=True)
-    # the row is read whole, then labelled by lab_values (see test_lab_values.py)
+    # the row is read whole, then labelled by lab_values (see the lab result tests below)
     assert "FERRITIN: result 7.20 ng/mL; reference range 20 - 110; LOW" in docs[0].page_content
     assert docs[0].metadata["source_file"] == "report.pdf"
     assert docs[0].metadata["uploaded"] is True
@@ -291,3 +291,40 @@ def test_lines_that_are_not_results_stay_as_they_are(line):
 def test_html_lists_and_definitions_stay_apart():
     html = "<dl><dt>Dose</dt><dd>5 mg</dd></dl><pre>x</pre><blockquote>q</blockquote>"
     assert HealthcareDocumentIngestor.html_to_text(html) == "Dose\n5 mg\nx\nq"
+
+
+def test_thousands_of_random_rows_get_the_right_label():
+    """Random names, units, ranges, flags and layouts. The right answer is known because the test
+    makes the row. This found mistakes that hand-written examples had missed (Dec 16)."""
+    import random
+    rnd = random.Random(1)
+    names = ["Hemoglobin", "T3 (Triiodothyronine)", "Vitamin B12", "Vitamin B 12", "25 OH Vitamin D", "CA 125",
+             "Interleukin 6", "Urine: Creatinine", "Serum Sodium (Na+)", "Glucose, Fasting", "Non-HDL Cholesterol", "pH"]
+    units = ["g/dL", "%", "mg %", "/cumm", "fL", "µIU/mL", "10^3/uL", "mm/1st hr", "mL/min/1.73m2", "ratio", "Seconds", ""]
+    for _ in range(3000):
+        digits = rnd.choice([0, 1, 2])
+        low = round(rnd.uniform(1, 90), digits)
+        high = round(low + rnd.uniform(2, 90), digits)
+        value = round(rnd.choice([rnd.uniform(low, high), low, high, high + rnd.uniform(1, 50), low * rnd.random()]), digits)
+        comma = digits and rnd.random() < 0.2
+        def show(x):
+            return f"{x:.{digits}f}".replace(".", "," if comma else ".")
+        kind = rnd.choice(["between", "between", "upper", "lower"])
+        if kind == "between":
+            reference = rnd.choice(["{} - {}", "{}-{}", "{} – {}", "{} to {}", "({} - {})", "[{}-{}]"]).format(show(low), show(high))
+            status = "LOW" if value < low else "HIGH" if value > high else "IN RANGE"
+        elif kind == "upper":
+            reference, status = f"Up to {show(high)}", "HIGH" if value > high else "IN RANGE"
+        else:
+            reference, status = f"> {show(low)}", "IN RANGE" if value > low else "LOW"
+        name, unit = rnd.choice(names), rnd.choice(units)
+        label = rnd.choice(["", "", "Adult: ", "Reference Range: ", "Normal Range : ", "Fasting: "])
+        line = rnd.choice([f"{name} {show(value)} {unit} {label}{reference}", f"{name} {reference} {show(value)} {unit}",
+                           f"{name} | {show(value)} | {unit} | {reference}", f"{name} : {show(value)} {reference} {unit}"])
+        results = annotate_text(line)[1]
+        assert len(results) == 1 and (results[0]["value"], results[0]["status"]) == (value, status), line
+
+
+def test_decimal_commas_are_recognised_from_the_rest_of_the_report():
+    results = annotate_text("Hemoglobin 10,8 g/dL 12,0 - 15,0\nTSH 1,234 mIU/L 0,350 - 4,940")[1]
+    assert [r["value"] for r in results] == [10.8, 1.234]
