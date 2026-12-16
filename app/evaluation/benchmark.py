@@ -201,9 +201,8 @@ def fuse(vector, bm25, rrf_k, vector_weight=1.0):
 
 
 def compare_fusion(retriever, questions, k):
-    """RRF's usual constant (60) comes from searches over huge collections. Here each search returns
-    20 of about 70 passages, so most passages are in both lists, and even the last one of both
-    (2/80) beats the best one of a single search (1/61). Smaller constants trust the top ranks more.
+    """Which RRF constant and weights suit this collection (see HybridRetriever.RRF_K for why the
+    usual 60 doesn't). Smaller constants trust the top ranks more.
     The questions are also scored in two halves: a setting that is best in only one half is luck."""
     lists = []
     for q in questions:
@@ -213,7 +212,7 @@ def compare_fusion(retriever, questions, k):
     settings = [("Vector only", lambda v, b: v)]
     for rrf_k in (60, 20, 10, 5, 1):
         for weight in (1, 2, 3):
-            name = f"RRF k={rrf_k}" + (f", vector x{weight}" if weight > 1 else "") + (" (the app)" if (rrf_k, weight) == (60, 1) else "")
+            name = f"RRF k={rrf_k}" + (f", vector x{weight}" if weight > 1 else "") + (" (the app)" if (rrf_k, weight) == (retriever.RRF_K, 1) else "")
             settings.append((name, lambda v, b, rrf_k=rrf_k, weight=weight: fuse(v, b, rrf_k, weight)))
     print(f"\n| {'Merging':26} | Hit@1 | Hit@{k} | MRR@{k} | Hit@{k} in half A / B |")
     print(f"|{'-' * 28}|-------|-------|-------|---------------------|")

@@ -60,8 +60,8 @@ def test_rrf_records_rank_in_each_list():
 def test_rrf_score_formula():
     candidates = {c["document"].metadata["source_file"]: c
                   for c in make_retriever().hybrid_search("question", k=3)}
-    assert candidates["A"]["rrf_score"] == 1 / (60 + 1) + 1 / (60 + 3)
-    assert candidates["D"]["rrf_score"] == 1 / (60 + 2)
+    assert candidates["A"]["rrf_score"] == 1 / (HybridRetriever.RRF_K + 1) + 1 / (HybridRetriever.RRF_K + 3)
+    assert candidates["D"]["rrf_score"] == 1 / (HybridRetriever.RRF_K + 2)
 
 
 def test_bm25_chunks_with_zero_score_are_not_candidates():
@@ -95,7 +95,7 @@ def test_without_reranker_the_score_is_the_match_score_that_ordered_them():
     assert by_name["A"] > 0.5 and by_name["C"] > 0.5              # found by both searches
     assert by_name["B"] <= 0.5 and by_name["D"] <= 0.5            # found by one search only
     best = make_retriever()
-    assert best.match_score({"rrf_score": 2 / 61}) == 1.0          # first in both searches
+    assert best.match_score({"rrf_score": 2 / (best.RRF_K + 1)}) == 1.0          # first in both searches
 
 
 def test_reranker_is_used_when_turned_on():
@@ -312,3 +312,9 @@ def test_own_report_is_the_one_that_fits_the_question():
     r.chunks = r.chunks[:1]
     r.bm25 = BM25Okapi([["diabetes"]])
     assert r.own_results("Am I diabetic?") is None
+
+
+def test_best_passage_of_one_search_beats_the_last_one_of_both():
+    # With the usual constant of 60 it was the other way round, and Hit@5 fell from 96% to 89% (Dec 16)
+    k = HybridRetriever.RRF_K
+    assert 1 / (k + 1) > 2 / (k + 20)

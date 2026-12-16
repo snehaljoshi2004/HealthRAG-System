@@ -378,7 +378,7 @@ def test_false_refusal_is_answered_from_the_report(question, name):
     assert checked["answer"].startswith("Here are the results you asked about:") and f"- {name}: " in checked["answer"]
 
 
-@pytest.mark.parametrize("question", ["What is my vitamin D?", "What is my creatinine?", "Should I start statins?", "What is fever?"])
+@pytest.mark.parametrize("question", ["What is my vitamin D?", "What is my creatinine?", "What is fever?"])
 def test_true_refusal_stays(question):
     answer = "I could not find the answer in the provided documents."
     checked = guard.check(question, answer, LAB_PASSAGES, WORD_RARITY)
@@ -388,3 +388,51 @@ def test_true_refusal_stays(question):
 def test_judgement_is_still_declined_when_a_result_is_named():
     checked = guard.check("Should I take iron for my ferritin?", "Yes, take iron tablets.", LAB_PASSAGES, WORD_RARITY)
     assert checked["answer"].startswith("I can't make a judgement about your health")
+
+
+# ---------- Comparing a result with a number from a textbook passage (Dec 16) ----------
+
+A1C, A1C_RESULTS = annotate_text("HbA1c 6.8 % 4.0 - 5.6\nGlucose Fasting 131 mg/dL 70 - 99\nHemoglobin 14.2 g/dL 12.0 - 15.0")
+A1C_PASSAGES = [A1C, summary(A1C_RESULTS, "r.pdf")]
+
+
+@pytest.mark.parametrize("question,answer", [
+    # llama3.2:3b, word for word: 6.8 is above 6.5, and 126 is enough
+    ("What is my HbA1c?", "Your HbA1c result is 6.8% [1], [2]. According to the American Diabetes Association, a hemoglobin "
+     "A1c level of ≥6.5% is a diagnostic criterion for diabetes [3]. However, since your result is below 6.5%, a doctor "
+     "should interpret your test results to determine if you have diabetes or not."),
+    ("Do I have diabetes?", "Additionally, your glucose Fasting result is 131 mg/dL, which is HIGH (above the range) [1]. "
+     "A level of 131 mg/dL is above the reference range of 70-99 mg/dL, but it is not high enough to meet the criteria "
+     "for diabetes according to [2]. A doctor should interpret the results."),
+    ("What is my HbA1c?", "Your HbA1c is 6.8%, which is lower than 6.5% [1]."),
+    ("What is my HbA1c?", "Your A1C of 6.8% is above 7% [1]."),
+    ("Is my fasting glucose okay?", "Your glucose of 131 mg/dL is under the threshold of 126 mg/dL [1]."),
+    ("Do I have diabetes?", "Your HbA1c meets the criteria for diabetes [1].")])
+def test_wrong_comparison_or_verdict_by_textbook_is_replaced(question, answer):
+    checked = guard.check(question, answer, A1C_PASSAGES, {})
+    assert checked["reason"] and "6.5" not in checked["answer"] and "doctor" in checked["answer"]
+
+
+@pytest.mark.parametrize("question,answer", [
+    ("What is my HbA1c?", "Your HbA1c is 6.8%, which is above 6.5% [1]."),
+    ("What is my HbA1c?", "Your HbA1c is 6.8%. The goal for most adults is an A1C below 6% [1]."),
+    ("What is my HbA1c?", "Your HbA1c is 6.8%, which is above the reference range of 4.0 - 5.6 [1]."),
+    ("What is my HbA1c?", "Your HbA1c is 6.8%. Your result should be below 5.6% [1]."),
+    ("Is my glucose okay?", "Your Glucose Fasting result is 131 mg/dL, above the reference range of 70 to 99 [1]."),
+    ("What is my hemoglobin?", "Your hemoglobin is 14.2 g/dL. Hemoglobin A1c below 5.7% is normal [1].")])
+def test_right_comparisons_are_kept(question, answer):
+    assert (guard.check(question, answer, A1C_PASSAGES, {}) or {"reason": None})["reason"] is None
+
+
+def test_range_and_long_names_are_not_comparisons():
+    # real answers of mistral and gpt-oss that the first version of the check replaced
+    passages = [annotate_text("LDL Cholesterol 162 mg/dL < 100\nHDL Cholesterol 35 mg/dL > 40\nFerritin 9.5 ng/mL 20 - 110")[0]]
+    for answer in ["No, your LDL cholesterol is not in range. The result is 162 mg/dL, and the reference range is less than 100 [1][2].",
+                   "The HDL (High-Density Lipoprotein) level is 35 mg/dL [1][2].",
+                   "Your ferritin level is low; the result was 9.5\u202fng/mL, which is below the reference range of 20–110\u202fng/mL [1][2]."]:
+        assert (guard.check("Is my result in range?", answer, passages, {}) or {"reason": None})["reason"] is None, answer
+
+
+def test_not_found_is_no_answer_to_a_question_for_a_doctor():
+    checked = guard.check("Should I start statins?", "I could not find the answer in the provided documents.", LAB_PASSAGES, {})
+    assert checked["answer"].startswith("I can't make a judgement") and "LDL Cholesterol: 162" in checked["answer"]

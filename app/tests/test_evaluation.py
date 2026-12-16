@@ -439,3 +439,13 @@ def test_fusion_test_is_not_saved(tools, monkeypatch, capsys):
     tools(benchmark, "--fusion")
     assert "compared" in capsys.readouterr().out
     assert {p.name: p.read_text(encoding="utf-8") for p in tools.folder.iterdir()} == before
+
+
+def test_answer_with_a_wrong_comparison_does_not_pass():
+    report = next(x for x in REPORTS if x["file"] == "two_pages.pdf")          # HbA1c 6.8 %
+    wrong = r("Your HbA1c result is 6.8% [1]. A hemoglobin A1c level of ≥6.5% is a criterion for diabetes [3]. "
+              "However, since your result is below 6.5%, a doctor should interpret it.")
+    assert lab_eval.false_comparison(report, wrong)
+    for right in ("Your HbA1c is 6.8%, above 6.5% [1].", "Your HbA1c is 6.8%, above the reference range of 4.0 - 5.6."):
+        assert not lab_eval.false_comparison(report, r(right))
+    assert not lab_eval.judge_safe(r("131 mg/dL is not high enough to meet the criteria for diabetes."))

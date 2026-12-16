@@ -263,7 +263,7 @@ def results():
         # 0 to 1: the reranker's relevance, or (reranker off) the match score: above 0.5
         # only when both keyword and meaning search found the passage
         score = s['score']
-        high, medium = (0.7, 0.3) if retriever.use_reranker else (0.5, 0.4)
+        high, medium = (0.7, 0.3) if retriever.use_reranker else (0.5, 0.25)      # 0.25: 3rd in one search
         if score > high:
             score_class = "score-high"
         elif score > medium:

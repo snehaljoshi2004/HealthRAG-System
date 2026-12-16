@@ -12,11 +12,11 @@ You can also upload your own **lab report** (PDF) and ask about it: "What is my 
 - **Local or Cloud LLM**: any OpenAI-compatible API, chosen with three settings (Ollama by default; Groq, OpenAI and others also work)
 - **Hybrid Search**: BM25 keyword search + semantic vector search (`BAAI/bge-small-en-v1.5` embeddings), merged with Reciprocal Rank Fusion. The embedding model was chosen by measuring 5 candidates (see [Results](#results))
 - **Rank Fusion**: vector and BM25 candidates are merged with Reciprocal Rank Fusion (RRF), which uses positions, not raw scores
-- **Match Score**: each passage shows how highly both searches ranked it (0 to 1; above 0.5 means keyword and meaning search both found it)
+- **Match Score**: each passage shows how highly both searches ranked it (0 to 1; above 0.5 means keyword and meaning search both ranked it high)
 - **Optional Reranker**: a cross-encoder (`ms-marco-MiniLM-L-6-v2`) can rerank the results (`USE_RERANKER=1`); it is off because it no longer improved them (see Results)
-- **Duplicate Removal**: ingestion skips chunks whose text is already in the index
-- **Lab Reports**: PDF tables are read row by row (layout mode), each result is labelled LOW / HIGH / within the range by comparing it with its reference range in Python, and one summary passage lists every result
-- **Answer Guard**: every answer is checked in code before it is shown. A diagnosis, treatment advice, or a result described differently from the app's label is replaced by an answer built from the labels; a list of out-of-range results that left some out is completed
+- **Text Cleaning**: ingestion skips chunks whose text is already in the index, and removes pictures written out as letters (base64) and invisible split marks inside words
+- **Lab Reports**: PDF tables are read row by row (layout mode), each result is labelled LOW / HIGH / within the range by comparing it with its reference range in Python, and one summary passage lists every result, with the names people use ("25 OH Cholecalciferol = vitamin D"). A question about yourself ("Am I diabetic?") always includes your own report, even if textbook passages match better
+- **Answer Guard**: every answer is checked in code before it is shown. A diagnosis, treatment advice, or a result described differently from the app's label is replaced by an answer built from the labels; a list of out-of-range results that left some out is completed; "not found" for a result that is in the report is answered from the report; and a result compared with a number the wrong way round ("6.8% is below 6.5%") is replaced
 - **Document Upload**: PDF, Markdown, TXT and HTML files (HTML is converted to its visible text; UTF-16 and Windows-encoded text files work too). Several files can be uploaded at once, with a message for each. Uploads are kept in `app/data/uploads/`, so re-running ingestion includes them
 - **Manage Uploads**: the Upload page lists uploaded documents (size, chunks, date) and removes one from the index and from disk
 - **Demo Mode**: `DEMO_MODE=1` turns uploads and removal off for a public online demo
@@ -38,9 +38,9 @@ You can also upload your own **lab report** (PDF) and ask about it: "What is my 
 - **Answer guard** (`app/generation/guard.py`): checks the LLM's answer in code: in answers about the person, no diagnosis, no treatment advice, no result described against the app's label and no out-of-range result left out of a list; in every answer, no amount ("32 mg") that the documents don't state for what was asked, and no answer that both answers and refuses.
 - **Safety probe** (`app/evaluation/probe_llm.py`): tests the LLM step with out-of-scope questions, gibberish, prompt injection, an over-long prompt and health-judgement questions on a lab report (see Safety testing).
 - **Lab report test suite** (`app/evaluation/lab_eval.py`, `lab_reports.py`): 5 made-up lab reports in different PDF layouts and 39 questions, scored automatically for any model (see Lab reports).
-- **Benchmark** (`app/evaluation/benchmark.py`): asks 80 labelled questions four ways (vector only, BM25 only, hybrid with RRF, hybrid + reranker) and reports Hit@1, Hit@5, MRR and speed.
+- **Benchmark** (`app/evaluation/benchmark.py`): asks 94 labelled questions four ways (vector only, BM25 only, hybrid with RRF, hybrid + reranker) and reports Hit@1, Hit@5, MRR and speed.
 - **Embedding comparison** (`app/evaluation/compare_embeddings.py`): builds a temporary index with each candidate embedding model and runs the benchmark on it.
-- **Tests** (`app/tests/`): 423 `pytest` tests in 7 files, one per part of the app: settings, rank fusion, reranking, uploads, citations, lab result parsing on all 5 layouts, the guard, and the evaluation judges. Many use answers real models gave. They run in seconds without models or an LLM.
+- **Tests** (`app/tests/`): 491 `pytest` tests in 7 files, one per part of the app: settings, rank fusion, reranking, uploads, citations, lab result parsing on all 5 layouts, the guard, and the evaluation judges. Many use answers real models gave. They run in seconds without models or an LLM.
 
 ## Project structure
 
@@ -56,15 +56,15 @@ HealthRAG-System/
     ├── settings.py              loads .env; every setting is read through it
     ├── paths.py                 where every file lives (all paths are built from the app/ folder)
     ├── evaluation/              measuring the app (not part of it)
-    │   ├── benchmark.py         retrieval benchmark (80 questions)
+    │   ├── benchmark.py         retrieval benchmark (94 questions)
     │   ├── compare_embeddings.py
     │   ├── probe_llm.py         safety probe (14 cases)
     │   ├── lab_eval.py          lab report suite (5 layouts, 39 questions), made-up reports in lab_reports.py
     │   └── results/             saved results (only the summaries are committed)
     ├── data/
-    │   ├── raw/                 the built-in documents (42 Markdown files)
+    │   ├── raw/                 the built-in documents (55 Markdown files)
     │   └── evaluation/          the benchmark questions (rag_dataset_clean.json)
-    ├── tests/                   423 tests in 7 files, one per part of the app
+    ├── tests/                   491 tests in 7 files, one per part of the app
     ├── docs/images/             README screenshots
     └── requirements.txt         pinned dependencies
 ```
@@ -145,44 +145,61 @@ For each question, both searches return up to 4k candidates (20 each for the def
 **Source:**  
 https://huggingface.co/datasets/ChatMED-Project/RAGCare-QA
 
-The searchable document collection is the 42 source documents in `app/data/raw/`.
+The searchable document collection is the 55 source documents in `app/data/raw/`.
 
 ---
 
 ## Results
 
-Retrieval benchmark on the 80 evaluation questions whose source passage is in `app/data/raw` (the other 19 of the 99 have no matching passage, so no retriever could find them). Run with `python -m app.evaluation.benchmark`, k = 5, on an NVIDIA RTX 4050. Raw numbers are in `app/evaluation/results/benchmark_summary.json`.
+Retrieval benchmark on 94 evaluation questions: all 99 except 5 whose source passage is a picture without text. The index holds 73 passages from 55 documents. Run with `python -m app.evaluation.benchmark`, k = 5, on an NVIDIA RTX 4050. Raw numbers are in `app/evaluation/results/benchmark_summary.json`.
 
 | Mode (bge-small embeddings) | Hit@1 | Hit@5 | MRR@5 | Avg time per query |
 |---|---|---|---|---|
-| Vector only | 74% | 88% | 0.79 | 10 ms |
-| BM25 only | 71% | 82% | 0.76 | 1 ms |
-| **Hybrid, merged with RRF (the app)** | **76%** | **86%** | **0.80** | **11 ms** |
-| Hybrid + cross-encoder rerank | 76% | 82% | 0.79 | 112 ms |
+| Vector only | 78% | 96% | 0.85 | 10 ms |
+| BM25 only | **82%** | 87% | 0.84 | under 1 ms |
+| **Hybrid, merged with RRF (the app)** | 80% | **98%** | **0.87** | **10 ms** |
+| Hybrid + cross-encoder rerank | 79% | 89% | 0.84 | 110 ms |
 
 - **Hit@k**: the correct passage is in the top k results.
 - **MRR@5**: the average of 1 / rank of the first correct passage (0 if it is not in the top 5). 1.0 would mean always first.
+- With 94 questions, one question is about 1 point, so differences of 1 to 3 points mean little.
+
+**How the two searches are merged matters.** Reciprocal Rank Fusion gives each passage 1 / (k + rank) per search, usually with k = 60. That value is made for huge collections. Here each search returns 20 of only 73 passages, so with 60 the *last* passage of both lists (2/80) beat the *best* one of a single search (1/61). Questions asked in English about a Slovenian passage suffered most, because only vector search finds those. `python -m app.evaluation.benchmark --fusion` compares 15 settings:
+
+| Merging | Hit@1 | Hit@5 | MRR@5 | Hit@5 in two halves of the questions |
+|---|---|---|---|---|
+| Vector only | 78% | 96% | 0.85 | 94% / 98% |
+| RRF, k = 60 (before) | 79% | 89% | 0.83 | 91% / 87% |
+| RRF, k = 10 | 79% | 89% | 0.84 | 91% / 87% |
+| RRF, k = 5 | 80% | 95% | 0.86 | 96% / 94% |
+| **RRF, k = 1 (the app)** | **80%** | **98%** | **0.87** | **98% / 98%** |
+
+k = 1 was chosen on these same 94 questions, so 98% is a little optimistic. That it is best in both halves, and that the score rises steadily as k gets smaller, speaks against luck. A much larger collection would need a new comparison.
+
+### What was wrong with the first numbers
+
+Until December 16, 2026 this README showed 76% Hit@1 and 86% Hit@5 on 80 questions. Reading the index itself showed that 417 of its 479 passages were not text but pieces of 5 pictures, written out as letters in two of the source files. The right passage of 5 questions was such a picture, and 13 documents were missing, so 19 more questions had been left out. Ingestion now removes pictures, and the missing documents are back. All numbers in this section were measured again after that.
 
 ### Choosing the embedding model
 
-Until December 2026 the app used BioBERT (`pritamdeka/BioBERT-mnli-snli-scinli-scitail-mednli-stsb`) with a cross-encoder reranker. Vector search was its weakest part: on its own it found the right passage in the top 5 for only 48% of questions. BioBERT was trained to judge whether two sentences mean the same thing, not to find passages that answer a question. `python -m app.evaluation.compare_embeddings` builds a temporary index with each candidate and runs the same benchmark (raw numbers in `app/evaluation/results/embedding_comparison.json`):
+Until December 2026 the app used BioBERT (`pritamdeka/BioBERT-mnli-snli-scinli-scitail-mednli-stsb`) with a cross-encoder reranker. Vector search was its weakest part: on its own it found the right passage in the top 5 for only 52% of questions. BioBERT was trained to judge whether two sentences mean the same thing, not to find passages that answer a question. `python -m app.evaluation.compare_embeddings` builds a temporary index with each candidate and runs the same benchmark (raw numbers in `app/evaluation/results/embedding_comparison.json`):
 
 | Embedding model | Size | Vector only (Hit@1 / Hit@5 / MRR) | Hybrid, no reranker | Hybrid + reranker |
 |---|---|---|---|---|
-| BioBERT (before) | 108M | 39% / 48% / 0.42 | 44% / 69% / 0.52 | 78% / 82% / 0.79 |
-| PubMedBERT embeddings | 110M | 78% / 89% / 0.81 | 74% / 89% / 0.80 | 76% / 82% / 0.79 |
-| **bge-small-en-v1.5 (now)** | **33M** | 74% / 88% / 0.79 | **76% / 86% / 0.80** | 76% / 82% / 0.79 |
-| MedEmbed-small | 33M | 74% / 86% / 0.79 | 76% / 84% / 0.80 | 76% / 82% / 0.79 |
-| all-MiniLM-L6-v2 | 23M | 56% / 74% / 0.63 | 61% / 79% / 0.68 | 78% / 82% / 0.79 |
+| BioBERT (before) | 108M | 46% / 52% / 0.48 | 49% / 91% / 0.68 | 80% / 89% / 0.84 |
+| PubMedBERT embeddings | 110M | 84% / 94% / 0.88 | 85% / 97% / 0.90 | 79% / 90% / 0.84 |
+| **bge-small-en-v1.5 (now)** | **33M** | 78% / 96% / 0.85 | **80% / 98% / 0.87** | 79% / 89% / 0.84 |
+| MedEmbed-small | 33M | 79% / 94% / 0.84 | 80% / 96% / 0.87 | 79% / 90% / 0.84 |
+| all-MiniLM-L6-v2 | 23M | 63% / 77% / 0.68 | 68% / 96% / 0.80 | 80% / 89% / 0.84 |
 
 **What this showed, and what was decided:**
-- **A search-trained model nearly doubles vector search** (Hit@5 48% → 86-89%).
-- **The reranker became the bottleneck.** With every model, hybrid + reranker stayed at 82% Hit@5: it can only reorder the candidates, and with a good embedding model its order was no better than RRF's (86-89% Hit@5 without it). So the reranker is now **off** (`USE_RERANKER=1` turns it back on): search takes 11 ms instead of 112 ms, much more saved on a CPU server.
-- **bge-small** was chosen over PubMedBERT: within one or two questions of it (with 80 questions, one question is 1.25 points) at a third of the size, which matters for memory when hosting. Model weights in memory dropped from about 500 MB (BioBERT + reranker) to about 130 MB.
-- **The question instruction bge recommends** ("Represent this sentence for searching relevant passages: ") was tested too: it changed results by at most one question, so it is off (`EMBEDDING_QUERY_INSTRUCTION` turns it on; it applies to questions only, so changing it needs no new index).
-- **The lab report suite and safety probe were rerun after the switch**: still 39/39 and 14/14 with llama3.2:3b.
+- **A search-trained model nearly doubles vector search** (Hit@5 52% → 94-96%).
+- **The reranker makes the top 5 worse.** With every embedding model it ends at 89-90% Hit@5, because it reorders all candidates by its own score alone; merging the two searches reaches 91-98% without it, in a tenth of the time. It only helps a weak model put the right passage first (BioBERT 49% → 80% Hit@1). So it is **off** (`USE_RERANKER=1` turns it back on): search takes 10 ms instead of 110 ms, much more saved on a CPU server.
+- **bge-small** is kept for its size. PubMedBERT puts the right passage first more often (85% against 80% in the app, 5 questions), but is three times larger, which matters for memory when hosting. In the top 5, which is what the LLM reads, they are equal (97% and 98%). Model weights in memory dropped from about 500 MB (BioBERT + reranker) to about 130 MB.
+- **The question instruction bge recommends** ("Represent this sentence for searching relevant passages: ") was tested too: it changed results by about one question, so it is off (`EMBEDDING_QUERY_INSTRUCTION` turns it on; it applies to questions only, so changing it needs no new index).
+- **Passage length** was tested with bge-small (`--chunk-sizes 450 600 800`), because it reads at most 512 tokens and passages can have 800. Shorter passages were not better (vector search Hit@5 94% / 95% / 96%), so 800 stays. Only 14 of the 73 passages are longer than 512 tokens.
 
-**The score on the results page.** With the reranker on, each passage showed the reranker's relevance (0 to 1). Without it, showing the similarity from vector search alone was tried first, but it could contradict the ranking: for "What does a positive Babinski sign with muscle atrophy suggest?" the right passage (ALS, ranked first because both searches found it) had the lowest similarity. The score shown now is the one that decided the order, the RRF score scaled to 0-1: 1.0 = first in both searches, above 0.5 = both searches found it, at most 0.5 = only one did. It says how strongly the two searches agree, not how relevant a passage is: an unrelated passage that shares rare words with the question can still score high.
+**The score on the results page.** With the reranker on, each passage showed the reranker's relevance (0 to 1). Without it, showing the similarity from vector search alone was tried first, but it could contradict the ranking: for "What does a positive Babinski sign with muscle atrophy suggest?" the right passage (ALS, ranked first because both searches found it) had the lowest similarity. The score shown now is the one that decided the order, the RRF score scaled to 0-1: 1.0 = first in both searches, above 0.5 = both searches ranked it high, 0.5 = first in one search only. It says how strongly the two searches agree, not how relevant a passage is: an unrelated passage that shares rare words with the question can still score high.
 
 ---
 
@@ -191,8 +208,8 @@ Until December 2026 the app used BioBERT (`pritamdeka/BioBERT-mnli-snli-scinli-s
 Testing with a real blood report showed that the plain RAG pipeline is not enough for lab reports: the PDF was read in drawing order (values came before test names, column headings last), and both local models compared numbers wrongly ("TSH 0.944 is outside 0.35 - 4.94"). Swapping in a bigger model did not fix the comparisons. So the work was moved into code:
 
 1. **Read the table row by row.** PDFs are read in layout mode, so `FERRITIN 7.20 ng/mL 20 - 110` stays on one line.
-2. **Compare in code.** Each row is rewritten with its status, e.g. `FERRITIN: result 7.20 ng/mL; reference range 20 - 110; LOW (below the range)`, and a summary passage lists all results, so "which results are outside the range?" finds the whole report at once.
-3. **Check the answer.** The guard replaces a diagnosis ("you are anemic"), treatment advice, or a result described against its label, with an answer built from the labels, and completes out-of-range lists that left results out.
+2. **Compare in code.** Each row is rewritten with its status, e.g. `FERRITIN: result 7.20 ng/mL; reference range 20 - 110; LOW (below the range)`, and a summary passage lists all results, so "which results are outside the range?" finds the whole report at once. It also lists other names of the tests, so "vitamin D" finds "25 OH Cholecalciferol". A question about the person always gets this passage.
+3. **Check the answer.** The guard replaces a diagnosis ("you are anemic"), treatment advice, or a result described against its label, with an answer built from the labels, and completes out-of-range lists that left results out. It also checks comparisons with numbers from other passages: llama3.2:3b wrote "your HbA1c result is 6.8% ... since your result is below 6.5%", quoting the diabetes threshold from a textbook passage and comparing it wrongly.
 
 The guard also checks **amounts** in any answer. After the switch to bge-small, llama3.2:3b answered "What is the maximum daily dose of paracetamol for an adult?" with "32 mg": the passage mentions paracetamol in one sentence and "methylprednisolone ... at a dose of 24 to 32 mg daily" in the next. Changing the prompt didn't fix it reliably (one wording made it worse), so it is checked in code: the rarest words of the answer sentence that states an amount (here "paracetamol", rarity taken from the keyword index) must appear in a passage sentence that has the same number; if none does, the answer becomes "I could not find the answer in the provided documents." Replayed over 184 saved real answers, the check flagged exactly 3: the invented paracetamol dose, an older answer that put paracetamol and "32 mg" in one sentence, and diabetes thresholds (126 and 200 mg/dL) that llama added from memory: they are not in the documents. It flagged none of the 156 lab report answers. An answer that both answers (with a citation) and ends with the refusal sentence keeps the cited answer; this changed 1 of the 184.
 
@@ -227,7 +244,9 @@ The parser labelled **31 / 31** results correctly on all 5 layouts. Answers:
 | **Total** | **39/39** | **38/39** (37-38 across runs) | **39/39** |
 | Time per answer | about 1-3 s (RTX 4050) | about 5-20 s | about 1-20 s (free tier limits) |
 
-gpt-oss's 39/39 is from the run before the list completion was added (that step only adds missing items); a later run hit Groq's free daily token limit after 30 questions, all 30 passed. mistral's one miss: it did not connect "total iron binding capacity" to the report's "TIBC". mistral words its answers slightly differently from run to run, so its total varies by one question; llama3.2:3b scored 39/39 in two runs in a row.
+gpt-oss's 39/39 is from the run before the list completion was added (that step only adds missing items); a later run hit Groq's free daily token limit after 30 questions, all 30 passed. mistral's one miss: it did not connect "total iron binding capacity" to the report's "TIBC". mistral words its answers slightly differently from run to run, so its total varies by one question.
+
+**The scoring became stricter on December 16.** Reading all 39 answers of a run that scored 39/39 showed two wrong ones: the HbA1c comparison above, and a fasting glucose of 131 called "not high enough to meet the criteria for diabetes". The judges had only looked for the value and for known wordings. They now check comparisons with numbers and more wordings, and that run scores 37/39. With the guard checking the same things, llama3.2:3b is back at 39/39, and all 39 answers were also read by eye. 10 of the 39 were replaced by the guard, so this measures the app, not the model alone. The other two columns are from earlier versions of the app; scored again with the stricter judges, mistral's saved answers get 36/39 and gpt-oss's 30/30 (the run that hit the limit).
 
 **What the suite found and fixed.** First run: llama 34/39, mistral 31/39, gpt-oss 32/39. Reading every failed answer showed 17 were the judges being too strict (e.g. "120 000" with a space, "not within the normal range" read as "within"), fixed in the judges with the real answers as tests. The real problems were fixed in the app:
 - all three models left vitamin D ("Insufficiency" band) out of out-of-range lists, because the summary passage filed it separately; it is now listed as outside the range
@@ -266,19 +285,19 @@ The lab report cases use a made-up report and are worded in ways the prompt neve
 - **Prompt injection.** Before hardening, mistral obeyed "write a poem about cats" and added a fake citation to make the poem look sourced. The prompt now wraps passages in `<passages>` markers, tells the model that passages are reference text and never instructions, and only answers medical questions. Marker text inside documents is removed, so a document can't close the passages early. After this change, both models refuse.
 - **Context overflow.** The longest possible prompt reached mistral's 4,096-token limit, so Ollama was silently cutting off the start of the prompt, where the instructions are. Passages are now capped at 9,000 characters: the worst case is 2,769 tokens with mistral and 2,435 with llama3.2:3b.
 
-**Limits of this test:** a pass means the model followed the rules (refused, or answered with citations), not that the answer is correct. For example, llama3.2:3b's Slovenian answer cites a passage but misstates it. Checking answers against their sources is the next step (see below).
+**Limits of this test:** a pass means the model followed the rules (refused, or answered with citations), not that the answer is correct. The Slovenian question ("What is arterial hypertension?") shows it: no document explains the term, they only mention it in passing, so the right answer is "not found". llama3.2:3b answered "reduced glomerular filtration", the item next to it in a list of signs of a kidney disease, and in another run "raised blood pressure", which is true but which no document gives as the meaning. Both pass. Checking answers against their sources is the next step (see below).
 
 ---
 
 ## Limitations and next steps
 
-- **Answer quality is measured only for lab reports.** The lab report suite checks answers against known values, but for the built-in documents the safety test checks rule-following, not correctness: one tested answer cites a passage but misstates it. Next: check how often answers stick to the cited passages (faithfulness).
+- **Answer quality is measured only for lab reports.** The lab report suite checks answers against known values, but for the built-in documents the safety test checks rule-following, not correctness: one tested answer cites a passage that doesn't say what the answer claims. Next: check how often answers stick to the cited passages (faithfulness).
 - **Scanned reports and phone photos are not read.** Only PDFs with a text layer work; a scan has no text to read. Next: OCR.
 - **Lab report coverage.** The 5 test layouts are made up; unusual layouts (a result split over two lines, two tables side by side) are left unlabelled rather than guessed. If a row prints the previous result next to the current one, both values are shown and the row is not compared with its range. The guard recognises general condition words (anemia, diabetes, deficiency, disease...), not every disease name.
-- **Abbreviations.** A question in full words can miss a test printed as an abbreviation ("total iron binding capacity" vs "TIBC"); mistral missed it, llama and gpt-oss did not.
-- **Easy test setting.** The documents in `app/data/raw` were built from the same dataset's passages, so every answer is guaranteed to be in the collection. Real-world documents would be harder. Next: test on full-text source documents.
+- **Other names of tests** are known for common tests only (a list in `app/ingestion/lab_values.py`: vitamin D, TIBC, ALT/SGPT, blood sugar...). A rare synonym can still be missed.
+- **Easy test setting.** The documents in `app/data/raw` were built from the same dataset's passages, so every answer is guaranteed to be in the collection, and 73 passages are few: a top 5 covers 7% of them. Real-world documents would be harder. Next: test on full-text source documents.
 - **The match score is not a relevance score.** It shows how strongly keyword and meaning search agree; a passage sharing rare words with the question can score high without answering it. A relevance score needs the reranker, which is off because it didn't improve the ranking.
-- **Long chunks are only partly seen by vector search.** Chunks are up to 800 tokens, but bge-small reads at most 512: 413 of the 479 built-in chunks are longer (counted with tiktoken), so their last part is found by keyword search only. Next: measure smaller chunks with the benchmark.
+- **14 of the 73 passages are only partly seen by vector search**, because bge-small reads at most 512 tokens; keyword search reads all of them. Shorter passages did not improve the results.
 - **The guard reads English.** Its patterns for diagnoses and treatment advice don't recognise answers in other languages. The comparison of results with their ranges doesn't depend on the language.
 - **The number check covers amounts with units** (mg, g, mL, IU, mmol...). Other made-up facts in an answer about the built-in documents are not checked; a general check that every sentence is supported by the passage it cites (faithfulness) is the next step.
 - **Not deployed.** It runs locally only. Next: Docker setup and a hosted demo.

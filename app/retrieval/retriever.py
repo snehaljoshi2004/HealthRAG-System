@@ -43,8 +43,8 @@ EMBEDDING_MODEL = settings.text("EMBEDDING_MODEL", DEFAULT_EMBEDDING_MODEL)
 INDEX_MODEL_FILE = "embedding_model.txt"
 # Raise this when ingestion changes what it stores, so that an index built before is not used
 # any more without anyone noticing. 2: pictures and split marks are removed from the text.
-# 3: lab report summaries list other names of the tests.
-INDEX_VERSION = 3
+# 3 and 4: lab report summaries list other names of the tests.
+INDEX_VERSION = 4
 
 # The cross-encoder reranker is off by default: with bge-small, hybrid search alone
 # matched or beat hybrid + reranker (Hit@5 86% vs 82%) and is about 10 times faster.
@@ -296,13 +296,16 @@ class HybridRetriever:
         "paracetamol", not "dose" or "daily". Used by the guard's number check."""
         return getattr(self.bm25, "idf", {}) or {}
 
-    # Standard constant for Reciprocal Rank Fusion (from the original RRF paper)
-    RRF_K = 60
+    # The constant of Reciprocal Rank Fusion: how little the exact rank matters. The usual 60 is
+    # made for huge collections. Here each search returns 20 of about 70 passages, so with 60 the
+    # last passage of both lists (2/80) beat the best one of a single list (1/61). Measured on
+    # 94 questions (python -m app.evaluation.benchmark --fusion): Hit@5 89% with 60, 98% with 1.
+    RRF_K = 1
 
     def hybrid_search(self, query: str, k: int = 20, include_uploads: bool = True) -> List[Dict]:
         """
         Get k candidates from vector search and k from BM25, then merge them
-        with Reciprocal Rank Fusion: each list adds 1 / (60 + rank).
+        with Reciprocal Rank Fusion: each list adds 1 / (RRF_K + rank).
         RRF uses only positions, so the two incompatible score scales are never
         mixed, and a chunk found by both lists gets credit from both.
         include_uploads=False searches the built-in documents only.
@@ -367,8 +370,8 @@ class HybridRetriever:
     def match_score(self, candidate: Dict) -> float:
         """The score shown when the reranker is off: the RRF score that ordered the
         passages, scaled to 0-1 (1 = ranked first by both keyword and meaning search).
-        A passage found by only one search scores at most 0.5, so the score says how
-        strongly the two searches agree. (Similarity from the meaning search alone was
+        A passage found by only one search scores at most 0.5, so above 0.5 means that both
+        searches ranked it high. (Similarity from the meaning search alone was
         tried first, but it can disagree with the order: for the Babinski question the
         right passage, ranked first, had the lowest similarity.)"""
         return candidate['rrf_score'] / (2.0 / (self.RRF_K + 1))

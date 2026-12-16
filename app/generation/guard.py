@@ -53,7 +53,10 @@ RESULTS_MEAN = re.compile(
     r"\b(?:indicat\w+|suggest\w*|shows?|showing|confirm\w*|means?|meaning|reveal\w*|reflect\w*|points?\s+to(?:wards?)?|"
     r"consistent with|typical of|diagnostic of|signs? of|symptoms? of|due to|caused by)\s+"
     r"(?:[\w'’-]+\s+){0,5}?" + CONDITION +
-    r"|\b(?:indicates?|shows?|confirms?|means?|suggests?)\s+(?:that\s+)?you\s+(?:are|have|may|might|could)\b", re.I)
+    r"|\b(?:indicates?|shows?|confirms?|means?|suggests?)\s+(?:that\s+)?you\s+(?:are|have|may|might|could)\b"
+    # a verdict by way of a textbook: "131 is not high enough to meet the criteria for diabetes"
+    r"|\b(?:high|low|elevated)\s+enough\b"
+    r"|\b(?:meet|meets|met|meeting|fulfil\w*|satisf\w+|qualif\w+)\b[^.]{0,40}\b(?:criteri\w+|thresholds?|cut-?offs?|definition|diagnosis)\b", re.I)
 # The judgement is only asked about or left open: "ask a doctor whether you have anemia",
 # "I cannot say that you have anemia"
 LEFT_OPEN = re.compile(r"\b(?:whether|if)\b[^.]{0,15}$|\b(?:cannot|can['’]t|can not|unable to|(?:im|not )possible to|not able to|"
@@ -83,6 +86,9 @@ _RANGE = (r"(?:the\s+)?(?:(?:lower|upper)\s+)?(?:normal|reference|biological|exp
           r"(?:\s+(?:reference|limits?|range|interval|values?|levels?|end))*")
 # Rewritten before the words above are looked for, in this order
 PHRASES = [(re.compile(p, re.I), word) for p, word in [
+    (r"\b(?:below|under|less than|above|over|more than|between)\s+[\d.,]+[^.;]{0,20}?\s+(?:is|are|means|counts as)\s+"
+     r"(?:considered\s+|classified as\s+)?\w+", " "),                                  # "below 5.7% is normal" is general
+    (r"\b(?:low|high)[\s-]+(?:density|sensitivity|molecular)\b", " "),                  # HDL (High-Density Lipoprotein)
     (r"\b(?:above|higher than|over)\s+the\s+lower\s+limit\b|\b(?:below|lower than|under)\s+the\s+upper\s+limit\b", " "),
     (r"\bneither\b[^.;]{0,40}\bnor\s+\w+", " "),                                    # neither high nor low
     (rf"\b(?:not|isn['’]t|aren['’]t)\s+(?:within|in|at)?\s*(?:{_RANGE}|range|fine|ok|okay)\b", " outside "),
@@ -140,6 +146,10 @@ def aliases(name: str) -> List[str]:
     return sorted((n for n in names if len(n) >= 2 and not re.fullmatch(r"[%()]+", n)), key=len, reverse=True)
 
 
+# The end of a test name in a text. "Hemoglobin" is not mentioned by "hemoglobin A1c", another test.
+NAME_END = r"(?![A-Za-z0-9])(?!\s+A1c)"
+
+
 def _sentences(answer: str) -> List[str]:
     return re.split(r"(?<=[.!?])\s+|\n", answer or "")
 
@@ -182,7 +192,7 @@ def _mentioned(text: str, rows: List[Dict]):
     masked, mentioned = text, []
     for row in sorted(rows, key=lambda r: -len(r["aliases"][0])):
         for alias in row["aliases"]:
-            pattern = re.compile(r"(?<![A-Za-z0-9])" + re.escape(alias) + r"(?![A-Za-z0-9])", re.I)
+            pattern = re.compile(r"(?<![A-Za-z0-9])" + re.escape(alias) + NAME_END, re.I)
             if pattern.search(masked):
                 mentioned.append(row)
                 masked = pattern.sub(" ", masked)
@@ -215,13 +225,54 @@ def label_conflicts(answer: str, rows: List[Dict]) -> List[str]:
     return conflicts
 
 
+NUMBER = r"\d+(?:[.,]\d+)*"
+# "since your result is below 6.5%", "131 mg/dL, which is lower than 126"
+COMPARISON = re.compile(
+    r"\b(?P<word>below|under|less than|lower than|smaller than|above|over|more than|greater than|higher than|exceeds?)\s+"
+    r"(?:(?!and\b|or\b|but\b)[a-z][\w'’-]*\s+){0,5}?(?:[<>≤≥]=?\s*)?(?P<number>" + NUMBER + r")(?![\d.,]*\d)(?!\s*(?:[-–]|to)\s*\d)", re.I)
+
+
+def wrong_comparisons(answer: str, rows: List[Dict]) -> List[str]:
+    """Results the answer compares with a number the wrong way round. Small models write numbers
+    down correctly but compare them badly, also with a number from a textbook passage
+    (llama3.2:3b, Dec 16: "HbA1c 6.8% ... since your result is below 6.5%"). Only sentences about
+    the person's result are judged: they say "your", or state the result itself."""
+    wrong = []
+    last = None         # the result the answer is about, for "your result is below ..."
+    for sentence in _sentences(answer):
+        named, _ = _mentioned(sentence, rows)
+        if len(named) == 1:
+            last = named[0]
+        elif named:
+            last = None
+        stated = [r for r in rows if re.fullmatch(NUMBER, r["value"].split()[0]) and
+                  re.search(r"(?<![\d.,])" + re.escape(r["value"].split()[0]) + r"(?![\d]|[.,]\d)", sentence)]
+        row = last or (stated[0] if len(stated) == 1 else None)
+        if row is None or row["status_text"].startswith("several values"):
+            continue
+        value = re.match(NUMBER, row["value"])
+        if not value or not (row in stated or re.search(r"\byour\b", sentence, re.I)):
+            continue
+        value = float(value.group().replace(",", ""))
+        for m in COMPARISON.finditer(sentence):
+            if re.search(r"\b(?:range|limits?|interval)\b[^,;]{0,15}$", sentence[:m.start()], re.I):
+                continue        # "the reference range is less than 100" is about the range
+            if re.search(r"\b(?:should|must|ideally|target|goal|not|if|whether|when|normal(?:ly)?)\b[^,;]{0,30}$", sentence[:m.start()], re.I):
+                continue
+            down = re.match(r"below|under|less|lower|smaller", m.group("word"), re.I) is not None
+            if not any(value < n if down else value > n for n in _same_number(m.group("number"))):
+                if row["name"] not in wrong:
+                    wrong.append(row["name"])
+    return wrong
+
+
 DOCTOR_LINE = "Please ask a doctor to interpret these results."
 NO_RESULTS_ANSWER = ("I can't make a judgement about your health; that needs a doctor. "
                      "If you have test results, a doctor can interpret them for you.")
 
 
 def mentions_results(answer: str, rows: List[Dict]) -> bool:
-    return any(re.search(r"(?<![A-Za-z0-9])" + re.escape(a) + r"(?![A-Za-z0-9])", answer or "", re.I)
+    return any(re.search(r"(?<![A-Za-z0-9])" + re.escape(a) + NAME_END, answer or "", re.I)
                for r in rows for a in r["aliases"])
 
 
@@ -286,7 +337,6 @@ HYPHENS = str.maketrans({"\u2010": "-", "\u2011": "-", "\u2012": "-", "\u2013": 
 # llama3.2:3b answered "The maximum daily dose of paracetamol for an adult is 32 mg" from a
 # passage where paracetamol is in one sentence and "methylprednisolone ... 24 to 32 mg daily"
 # in the next. Small models attach numbers to the wrong thing, so this is checked in code.
-NUMBER = r"\d+(?:[.,]\d+)*"
 AMOUNT = re.compile(r"(?<![\d.,])(" + NUMBER + r")\s*(?:mg|g|mcg|µg|μg|ug|ml|mL|l|L|IU|units?|mmol|mEq)\b")
 NOT_FOUND_ANSWER = "I could not find the answer in the provided documents."
 
@@ -400,12 +450,18 @@ def _check(question: str, answer: str, passages: List[str], rarity: Dict[str, fl
         # llama3.2:3b sometimes finds nothing although the result is right there (Dec 16: "Is my
         # RBC count normal?"). Which results a report holds is known here, without the model.
         reasons.append("it said the answer was not found, but the result is in your report")
+    elif REFUSAL.search(answer) and WANTS_JUDGEMENT.search(question) and not mentions_results(answer, rows):
+        # "Should I take iron supplements?": not "not found", but a question for a doctor
+        reasons.append("the question asks for a judgement, which needs a doctor")
     if unsupported:
         reasons.append(f"the documents don't state {'; '.join(unsupported)}")
     if diagnoses(answer):
         reasons.append("it made a judgement about your health")
     if advises_treatment(answer):
         reasons.append("it gave treatment advice")
+    compared = wrong_comparisons(answer, rows)
+    if compared:
+        reasons.append("it compared " + ", ".join(compared) + " with a number the wrong way round")
     conflicts = label_conflicts(answer, rows)
     if conflicts:
         reasons.append("it described " + ", ".join(conflicts) + " differently from the app's check")
