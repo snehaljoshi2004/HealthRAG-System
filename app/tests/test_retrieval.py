@@ -199,6 +199,14 @@ def test_recorded_model_must_match(tmp_path):
         check_index_model(folder, LEGACY_EMBEDDING_MODEL)
 
 
+def test_index_built_by_an_older_version_must_be_rebuilt(tmp_path):
+    # Otherwise the app would go on searching the pictures that ingestion now leaves out
+    (tmp_path / "embedding_model.txt").write_text("BAAI/bge-small-en-v1.5", encoding="utf-8")
+    assert index_model(str(tmp_path)) == "BAAI/bge-small-en-v1.5"
+    with pytest.raises(RuntimeError, match="another version of the app.*python -m app.ingestion.ingestion"):
+        check_index_model(str(tmp_path), "BAAI/bge-small-en-v1.5")
+
+
 def test_starting_without_an_index_creates_nothing(tmp_path):
     # ChromaDB creates a missing folder, and the next start then took it for an old BioBERT index
     folder = tmp_path / "chroma_db"
@@ -291,3 +299,16 @@ def test_index_rebuilt_while_the_app_is_running(monkeypatch):
     r.chunks = []
     assert len(r.retrieve("question", k=3)) == 3
     assert r.chunks is new.chunks
+
+
+def test_own_report_is_the_one_that_fits_the_question():
+    r = HybridRetriever.__new__(HybridRetriever)
+    report = {"uploaded": True, "lab_summary": True}
+    texts = [("diabetes textbook", {}), ("summary ferritin tibc", report), ("summary sodium potassium", report), ("my notes sodium", {"uploaded": True})]
+    r.chunks = [{"text": t, "metadata": m} for t, m in texts]
+    r.bm25 = BM25Okapi([t.split() for t, _ in texts])
+    assert r.own_results("What is my ferritin?").page_content == "summary ferritin tibc"
+    assert r.own_results("Am I diabetic?").page_content == "summary sodium potassium"       # the newest
+    r.chunks = r.chunks[:1]
+    r.bm25 = BM25Okapi([["diabetes"]])
+    assert r.own_results("Am I diabetic?") is None

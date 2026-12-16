@@ -23,7 +23,8 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 class HealthcareDocumentIngestor:
-    def __init__(self, persist_directory: str = str(CHROMA_DIR), embeddings=None, embedding_model: str = None):
+    def __init__(self, persist_directory: str = str(CHROMA_DIR), embeddings=None, embedding_model: str = None,
+                 chunk_size: int = 800, chunk_overlap: int = 100):
         self.persist_directory = persist_directory
         
         # Detect GPU automatically
@@ -38,15 +39,15 @@ class HealthcareDocumentIngestor:
         self.embedding_model = embedding_model or EMBEDDING_MODEL
         self.embeddings = embeddings if embeddings is not None else load_embeddings(self.embedding_model, self.device)
         
-        # Chunking strategy: 500-800 tokens with 100 token overlap
+        # Chunks of at most 800 tokens, with 100 tokens of overlap
         self.text_splitter = RecursiveCharacterTextSplitter(
-            chunk_size=800,
-            chunk_overlap=100,
+            chunk_size=chunk_size,
+            chunk_overlap=chunk_overlap,
             length_function=self.num_tokens_from_string,
             separators=["\n## ", "\n### ", "\n#### ", "\n", ". ", "! ", "? ", ", ", " ", ""]
         )
         
-        logger.info("Chunk size: 800 tokens, Overlap: 100 tokens")
+        logger.info(f"Chunk size: {chunk_size} tokens, Overlap: {chunk_overlap} tokens")
     
     def num_tokens_from_string(self, text: str) -> int:
         """Returns the number of tokens in a text string."""
@@ -69,6 +70,32 @@ class HealthcareDocumentIngestor:
                 return data.decode(encoding)
             except UnicodeDecodeError:
                 continue
+    
+    # A picture written out as letters (base64), as some exports put it into the text:
+    # as a data: address, as one very long "word", or as many equally long lines
+    PICTURE = re.compile(
+        r'!?\[[^\[\]\n]*\]\(\s*data:[^()\[\]\s]*\s*\)'
+        r'|data:[\w.+-]+/[\w.+-]+(?:;[\w=.-]+)*;base64,[A-Za-z0-9+/=]+'
+        r'|(?<![^\s"\'(,>])(?P<letters>[A-Za-z0-9+/]{200,}={0,2}|(?:[A-Za-z0-9+/]{60,}\r?\n){4,}[A-Za-z0-9+/]*={0,2})(?![A-Za-z0-9+/])')
+    # Invisible "the word may be split here" marks
+    SPLIT_MARKS = re.compile(r'(?:_xFFFE_|\u00ad|\ufffe)\n?')
+    EMPTY_SECTION = re.compile(r'^(#{2,6}) [^\n]*\n\s*(?=\1 |\Z)', re.MULTILINE)
+
+    @classmethod
+    def clean_text(cls, text: str) -> str:
+        """Remove what is not text. Until December 2026, 417 of the 479 chunks of the built-in
+        documents were pieces of 5 pictures. Split marks go too: "Svetov_xFFFE_ne" could not
+        be found by searching for "Svetovne"."""
+        def drop(m):
+            letters = m.group('letters')
+            # base64 mixes capitals, small letters and digits; a protein or DNA sequence doesn't
+            if letters and not all(re.search(kind, letters) for kind in ('[A-Z]', '[a-z]', '[0-9]')):
+                return letters
+            return ''
+        cleaned = cls.PICTURE.sub(drop, text)
+        if cleaned != text:
+            cleaned = cls.EMPTY_SECTION.sub('', cleaned)    # "## Page 17" that held only the picture
+        return cls.SPLIT_MARKS.sub('', cleaned)
     
     @staticmethod
     def html_to_text(html: str) -> str:
@@ -151,6 +178,8 @@ class HealthcareDocumentIngestor:
         else:
             raise ValueError(f"Unsupported file type: {extension}")
         
+        for doc in documents:
+            doc.page_content = self.clean_text(doc.page_content)
         documents = [doc for doc in documents if doc.page_content.strip()]
         documents = self.add_lab_results(documents, display_name or os.path.basename(file_path))
         for doc in documents:
@@ -214,6 +243,7 @@ class HealthcareDocumentIngestor:
                 docs = loader.load()
                 
                 for doc in docs:
+                    doc.page_content = self.clean_text(doc.page_content)
                     doc.metadata["source_file"] = md_file.name
                     doc.metadata["source_type"] = "markdown"
                 

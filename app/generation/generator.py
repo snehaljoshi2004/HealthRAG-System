@@ -151,6 +151,15 @@ def answer_question(retriever, generator: AnswerGenerator, question: str, k: int
     If the LLM can't be reached, the passages are still returned with an error
     message, so the app keeps working as a search tool."""
     results = retriever.retrieve(question, k=k, include_uploads=include_uploads)
+    # A question about the person needs their own report. Search alone doesn't guarantee it:
+    # for "Am I diabetic?" every textbook passage on diabetes matches better than "HbA1c 6.8 %".
+    own = None
+    if include_uploads and guard.OWN_RESULTS.search(question) and hasattr(retriever, "own_results"):
+        if not any(doc.metadata.get("lab_summary") for doc, _ in results[:MAX_PASSAGES]):
+            own = retriever.own_results(question)
+    if own:
+        others = [(doc, score) for doc, score in results if doc.page_content != own.page_content]
+        results = [(own, 0.0)] + others[:k - 1]
     sources = [
         {
             "number": i,
@@ -158,6 +167,8 @@ def answer_question(retriever, generator: AnswerGenerator, question: str, k: int
             "source_type": doc.metadata.get("source_type", "unknown"),
             "score": float(score),
             "content": doc.page_content,
+            # added because the question is about the person, not because search ranked it here
+            "own_report": doc is own,
         }
         for i, (doc, score) in enumerate(results, 1)
     ]

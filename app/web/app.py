@@ -280,6 +280,7 @@ def results():
             'source_type': s['source_type'],
             'is_uploaded': s['source_type'] == 'upload',
             'content': s['content'],
+            'own_report': s.get('own_report', False),
         })
     
     return render_template('results.html', 

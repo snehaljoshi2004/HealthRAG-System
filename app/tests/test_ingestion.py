@@ -328,3 +328,82 @@ def test_thousands_of_random_rows_get_the_right_label():
 def test_decimal_commas_are_recognised_from_the_rest_of_the_report():
     results = annotate_text("Hemoglobin 10,8 g/dL 12,0 - 15,0\nTSH 1,234 mIU/L 0,350 - 4,940")[1]
     assert [r["value"] for r in results] == [10.8, 1.234]
+
+
+# ============================================================================
+# Only text goes into the index (Dec 16): 417 of its 479 chunks were pieces of pictures
+# ============================================================================
+
+def picture(length):
+    import base64
+    import random
+    return base64.b64encode(random.Random(5).randbytes(length) if hasattr(random.Random, "randbytes")
+                            else bytes(random.Random(5).randrange(256) for _ in range(length))).decode()
+
+
+@pytest.mark.parametrize("text", [
+    "Before.\n\n{}\n\nAfter.", "Before.\n\n![scan](data:image/png;base64,{})\n\nAfter.",
+    "Before.\n\ndata:image/jpeg;base64,{}\n\nAfter.", "Before.\n\n## Page 17\n\n{}\n\n## Page 18\n\nAfter."])
+def test_pictures_are_removed_and_the_text_around_them_is_kept(text):
+    cleaned = HealthcareDocumentIngestor.clean_text(text.format(picture(3000)))
+    assert cleaned.split() in (["Before.", "After."], ["Before.", "##", "Page", "18", "After."])
+
+
+def test_picture_split_over_many_lines_is_removed():
+    letters = picture(3000)
+    lines = "\n".join(letters[i:i + 76] for i in range(0, len(letters), 76))
+    assert HealthcareDocumentIngestor.clean_text(f"Before.\n\n{lines}\n\nAfter.").split() == ["Before.", "After."]
+
+
+@pytest.mark.parametrize("text", [
+    "MKTAYIAKQRQISFVKSHFSRQLEERLGLIEVQ" * 20, "ATGCGTACGTTAGC" * 60, "-" * 500, "=" * 300,
+    "https://example.org/a/" + "Ab1/" * 80, "## Empty heading\n\n## Page 2\n\nText", "| a | b |\n|---|---|\n" * 30,
+    "HbA1c 5.4 % 4.0 - 5.6\n" * 40, "pneumonoultramicroscopicsilicovolcanoconiosis " * 20, "9f86d081884c7d65" * 20])
+def test_unusual_text_is_kept(text):
+    assert HealthcareDocumentIngestor.clean_text(text) == text
+
+
+def test_split_marks_inside_words_are_removed():
+    assert HealthcareDocumentIngestor.clean_text("Svetov_xFFFE_ne in področ\u00adno, konec\u00ad\nvrstice") == \
+        "Svetovne in področno, konecvrstice"
+
+
+def test_built_in_documents_hold_only_text():
+    import re
+    from app.paths import RAW_DIR
+    documents = HealthcareDocumentIngestor.__new__(HealthcareDocumentIngestor).load_markdown_files(str(RAW_DIR))
+    assert len(documents) == 55
+    for doc in documents:
+        assert doc.page_content.strip() and "_xFFFE_" not in doc.page_content
+        assert max(map(len, re.findall(r"\S+", doc.page_content))) < 200, doc.metadata["source_file"]
+
+
+def test_upload_with_only_a_picture_has_no_text(tmp_path):
+    path = tmp_path / "scan.md"
+    path.write_text(picture(3000), encoding="utf-8")
+    assert HealthcareDocumentIngestor.__new__(HealthcareDocumentIngestor).load_file(str(path)) == []
+
+
+@pytest.mark.parametrize("part", ["![a](data:", "![", "data:a/b;", "aA1", "## x\n", "_xFFFE_"])
+def test_cleaning_stays_fast_on_hostile_text(part):
+    import time
+    start = time.perf_counter()
+    HealthcareDocumentIngestor.clean_text(part * 20000)
+    assert time.perf_counter() - start < 2        # two of these took up to a minute
+
+
+def test_summary_lists_the_names_people_use():
+    # "What is my vitamin D level?" found nothing: the report says "25 OH Cholecalciferol"
+    text = ("25 OH Cholecalciferol (D2 + D3) 18.4 ng/mL 30 - 100\nTIBC 480 ug/dL 250 - 450\nSGPT 64 U/L Up to 40\n"
+            "Ferritin 9.5 ng/mL 20 - 110")
+    report = summary(annotate_text(text)[1], "r.pdf")
+    names = report.splitlines()[-1]
+    assert "= vitamin D;" in names and "TIBC = total iron binding capacity" in names and "SGPT = ALT" in names
+    assert "Ferritin" not in names
+
+
+def test_guard_knows_those_names_too():
+    from app.generation import guard
+    passage = annotate_text("25 OH Cholecalciferol (D2 + D3) 18.4 ng/mL 30 - 100")[0]
+    checked = guard.check("What is my vitamin D?", "Your vitamin D is normal [1].", [passage])
+    assert "differently" in checked["reason"]

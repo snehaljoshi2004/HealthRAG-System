@@ -3,6 +3,7 @@
 Run from the project root:
     python -m app.evaluation.benchmark            # all answerable questions, k = 5
     python -m app.evaluation.benchmark --limit 10 # quick check on 10 questions, not saved
+    python -m app.evaluation.benchmark --fusion   # test other ways to merge the two searches, not saved
 
 It asks every answerable question in the evaluation set four ways
 (vector only, BM25 only, hybrid search merged with RRF, and hybrid search +
@@ -103,16 +104,18 @@ def first_hit_rank(gold: str, chunks):
 # ---------- Questions ----------
 
 def load_questions(limit=None):
-    """Keep only questions whose correct passage exists in app/data/raw.
-    The others can't be answered by any retriever, so they'd only add noise."""
+    """Keep only questions whose correct passage exists as text in app/data/raw. The others can't
+    be answered by any retriever, so they'd only add noise: for 5 of the 99 it is a picture. Passages are cleaned the same way as the documents in the index."""
+    from app.ingestion.ingestion import HealthcareDocumentIngestor      # here, because it loads slowly
+    clean = HealthcareDocumentIngestor.clean_text
     data = json.loads(EVAL_PATH.read_text(encoding="utf-8"))
-    corpus = normalize(" ".join(p.read_text(encoding="utf-8") for p in RAW_DIR.glob("*.md")))
+    corpus = normalize(" ".join(clean(p.read_text(encoding="utf-8")) for p in RAW_DIR.glob("*.md")))
 
     answerable, skipped = [], 0
     for item in data:
-        gold = item.get("context") or ""
+        gold = clean(item.get("context") or "").strip()
         if gold and normalize(gold) in corpus:
-            answerable.append(item)
+            answerable.append({**item, "context": gold})
         else:
             skipped += 1
 
@@ -186,6 +189,42 @@ def run(retriever, questions, k):
     return summary, rows
 
 
+# ---------- Ways to merge the two searches ----------
+
+def fuse(vector, bm25, rrf_k, vector_weight=1.0):
+    """Reciprocal Rank Fusion of two ranked lists, as in HybridRetriever.hybrid_search."""
+    scores = {}
+    for texts, weight in ((vector, vector_weight), (bm25, 1.0)):
+        for rank, text in enumerate(texts, 1):
+            scores[text] = scores.get(text, 0) + weight / (rrf_k + rank)
+    return sorted(scores, key=scores.get, reverse=True)
+
+
+def compare_fusion(retriever, questions, k):
+    """RRF's usual constant (60) comes from searches over huge collections. Here each search returns
+    20 of about 70 passages, so most passages are in both lists, and even the last one of both
+    (2/80) beats the best one of a single search (1/61). Smaller constants trust the top ranks more.
+    The questions are also scored in two halves: a setting that is best in only one half is luck."""
+    lists = []
+    for q in questions:
+        scores = retriever.bm25.get_scores(retriever._tokenize(q["question"]))
+        bm25 = [retriever.chunks[i]["text"] for i in np.argsort(scores)[::-1][:k * 4] if scores[i] > 0]
+        lists.append((q["context"], search_vector(retriever, q["question"], k * 4), bm25))
+    settings = [("Vector only", lambda v, b: v)]
+    for rrf_k in (60, 20, 10, 5, 1):
+        for weight in (1, 2, 3):
+            name = f"RRF k={rrf_k}" + (f", vector x{weight}" if weight > 1 else "") + (" (the app)" if (rrf_k, weight) == (60, 1) else "")
+            settings.append((name, lambda v, b, rrf_k=rrf_k, weight=weight: fuse(v, b, rrf_k, weight)))
+    print(f"\n| {'Merging':26} | Hit@1 | Hit@{k} | MRR@{k} | Hit@{k} in half A / B |")
+    print(f"|{'-' * 28}|-------|-------|-------|---------------------|")
+    for name, merge in settings:
+        ranks = [first_hit_rank(gold, merge(v, b)[:k]) for gold, v, b in lists]
+        def share(rs, hit):
+            return sum(map(hit, rs)) / max(len(rs), 1)
+        print(f"| {name:26} | {share(ranks, lambda r: r == 1):5.0%} | {share(ranks, bool):5.0%} | "
+              f"{share(ranks, lambda r: 1 / r if r else 0):5.2f} | {share(ranks[::2], bool):8.0%} / {share(ranks[1::2], bool):.0%}")
+
+
 def app_mode(use_reranker):
     return "Hybrid + rerank" if use_reranker else "Hybrid (RRF, no rerank)"
 
@@ -203,13 +242,19 @@ def main():
     parser = argparse.ArgumentParser(description="Benchmark HealthRAG retrieval")
     parser.add_argument("--k", type=positive, default=STANDARD_K, help="results per question")
     parser.add_argument("--limit", type=positive, default=None, help="only the first N questions (not saved)")
+    parser.add_argument("--fusion", action="store_true", help="test other ways to merge the two searches (not saved)")
     args = parser.parse_args()
 
     questions, skipped = load_questions(args.limit)
-    print(f"Answerable questions: {len(questions)} (skipped {skipped} whose passage is not in app/data/raw)")
+    print(f"Answerable questions: {len(questions)} (skipped {skipped} whose passage is not in app/data/raw as text)")
 
     if not questions:
         sys.exit(f"Nothing to measure: no question's passage was found in {RAW_DIR}")
+
+    if args.fusion:
+        with index_without_uploads() as retriever:
+            compare_fusion(retriever, questions, args.k)
+        return
 
     with index_without_uploads() as retriever:
         summary, rows = run(retriever, questions, args.k)

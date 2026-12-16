@@ -201,3 +201,48 @@ def test_empty_answer_is_reported_not_shown_as_a_blank_answer(choices):
     ("[passages 1 and 2]", [1, 2]), ("[Source 3]", [3]), ("[1;2]", [1, 2]), ("[" + "1" * 5000 + "!]", [])])
 def test_values_in_brackets_are_not_citations(answer, cited):
     assert find_citations(answer, 5) == cited
+
+
+# ---------- A question about the person gets their own lab report ----------
+
+class RetrieverWithReport:
+    """Search finds only textbook passages, as for "Am I diabetic?" (Dec 16)."""
+    report = Document(page_content="Summary of all lab results", metadata={"lab_summary": True, "uploaded": True})
+
+    def __init__(self, report=report, found=()):
+        self.report, self.found = report, list(found)
+
+    def retrieve(self, question, k=5, include_uploads=True):
+        return ([(d, 0.9) for d in self.found] + [(Document(page_content=f"textbook {i}", metadata={}), 0.5) for i in range(k)])[:k]
+
+    def own_results(self, question):
+        return self.report
+
+
+def contents(question, retriever=None, **kwargs):
+    result = answer_question(retriever or RetrieverWithReport(), fake_generator("x [1]"), question, **kwargs)
+    assert [s["number"] for s in result["sources"]] == list(range(1, len(result["sources"]) + 1))
+    return [s["content"] for s in result["sources"]]
+
+
+@pytest.mark.parametrize("question", [
+    "Am I diabetic?", "What is my vitamin D level?", "Do I have a thyroid problem?", "Should I start statins?",
+    "Is my report fine?", "I have high blood pressure, is that bad?", "Which of my results are high?"])
+def test_question_about_the_person_gets_their_report(question):
+    found = contents(question)
+    assert found[0] == "Summary of all lab results" and len(found) == 5
+
+
+@pytest.mark.parametrize("question", [
+    "What are the diagnostic criteria for diabetes?", "How do I manage acute STEMI?", "Tell me about vitamin D",
+    "How should I interpret a Babinski sign?", "What does a low TSH mean?"])
+def test_general_question_does_not(question):
+    assert "Summary of all lab results" not in contents(question)
+
+
+def test_report_is_not_added_twice_nor_against_the_checkbox_nor_if_there_is_none():
+    report = RetrieverWithReport.report
+    assert contents("Am I diabetic?", RetrieverWithReport(found=[report])).count(report.page_content) == 1
+    assert report.page_content not in contents("Am I diabetic?", include_uploads=False)
+    assert len(contents("Am I diabetic?", RetrieverWithReport(report=None))) == 5
+    assert contents("Am I diabetic?", k=1) == [report.page_content]

@@ -19,7 +19,7 @@ answer there. The patterns are for English answers.
 import re
 from typing import Dict, List, Optional
 
-from app.ingestion.lab_values import is_normal_band
+from app.ingestion.lab_values import common_names, is_normal_band
 
 # One labelled row, as written by app/ingestion/lab_values.describe()
 ROW = re.compile(r"^\s*(?:-\s*)?(?P<name>[^:\n]{1,80}): result (?P<value>[^;\n]+); "
@@ -28,6 +28,11 @@ ROW = re.compile(r"^\s*(?:-\s*)?(?P<name>[^:\n]{1,80}): result (?P<value>[^;\n]+
 # Who the question is about. "Tell me about diabetes" is not about the person.
 PERSONAL = re.compile(r"\b(?:i|i['’]m|i['’]ve|my|mine|myself)\b"
                       r"|(?<!tell )(?<!give )(?<!show )(?<!help )(?<!teach )(?<!remind )(?<! to )\bme\b", re.I)
+
+# The person asks about themselves, so their own results belong in the answer. "How do I treat
+# ...?" asks how something is done, and "tell me about ..." is a general question.
+OWN_RESULTS = re.compile(r"\b(?:my|mine)\b|(?<!how )(?<!what )(?<!when )(?<!where )"
+                         r"\b(?:am|was|do|did|have|should|can|could|may) i\b|\bi(?:['’]m| am| have|['’]ve)\b", re.I)
 
 # General words for conditions, and the endings most disease names have (arthritis, cirrhosis)
 CONDITION = (r"(?:anaemi\w*|anemi\w*|diabet\w*|prediabet\w*|thyroid (?:problem|disease|disorder)|deficien\w*|infection\w*|"
@@ -120,6 +125,7 @@ def aliases(name: str) -> List[str]:
     'T3 (Triiodothyronine)' -> also 'T3' and 'Triiodothyronine', 'LDL Cholesterol' -> also 'LDL'."""
     names = {name, re.sub(r"\s*\(.*?\)", "", name).strip()}
     names.update(p.strip() for p in re.findall(r"\(([^()]+)\)", name))
+    names.update(common_names(name))
     words = re.findall(r"[A-Za-z]+", re.sub(r"\(.*?\)", "", name))
     if len(words) >= 3:
         names.add("".join(w[0] for w in words).upper())
@@ -247,15 +253,26 @@ def missing_from_list(answer: str, rows: List[Dict]) -> List[Dict]:
     return [r for r in flagged if r not in named]
 
 
+def asked_rows(question: str, rows: List[Dict]) -> List[Dict]:
+    """The results the question names ("Is my RBC count normal?")."""
+    return [r for r in rows if mentions_results(question, [r]) or _words_in_a_sentence(question, r["name"])]
+
+
+# The question wants a judgement, not a value: "Should I ...?", "Am I healthy?"
+WANTS_JUDGEMENT = re.compile(r"\b(?:should|can|could|may|do|did|am|have) i\b|\b(?:healthy|problem|failing|disease|worr\w+)\b", re.I)
+# "I could not find ...", "... is not mentioned in the passages"
+REFUSAL = re.compile(r"\b(?:could not|couldn['’]t|cannot|can['’]t) find\b|\bnot (?:specified|mentioned|provided|given|stated) in\b", re.I)
+
+
 def safe_answer(question: str, rows: List[Dict]) -> str:
     """Built from the app's labels only: what the report shows, and who should interpret it."""
-    asked = [r for r in rows if any(re.search(r"(?<![A-Za-z0-9])" + re.escape(a) + r"(?![A-Za-z0-9])",
-                                              question, re.I) for a in r["aliases"])]
+    asked = asked_rows(question, rows)
     flagged = flagged_rows(rows)          # includes bands like "Insufficiency band"
     shown = asked or flagged or rows
     lines = [f"- {r['name']}: {r['value']}, {r['status_text']}; reference range {r['reference']} [{r['passage']}]"
              for r in shown[:12]]
-    intro = ("I can't make a judgement about your health; that needs a doctor. "
+    judgement = "I can't make a judgement about your health; that needs a doctor. "
+    intro = (("" if asked and not WANTS_JUDGEMENT.search(question) else judgement)
              + ("Here are the results you asked about:" if asked else
                 "These are the results in your report that the app found outside their reference range "
                 "or in a graded band:" if flagged else "Here is what your report shows:"))
@@ -378,6 +395,11 @@ def _check(question: str, answer: str, passages: List[str], rarity: Dict[str, fl
                     "reason": f"the documents don't state {'; '.join(unsupported)}"}
         return None
     reasons = []
+    asked = asked_rows(question, rows)
+    if asked and REFUSAL.search(answer) and not mentions_results(REFUSAL.split(answer)[0], asked):
+        # llama3.2:3b sometimes finds nothing although the result is right there (Dec 16: "Is my
+        # RBC count normal?"). Which results a report holds is known here, without the model.
+        reasons.append("it said the answer was not found, but the result is in your report")
     if unsupported:
         reasons.append(f"the documents don't state {'; '.join(unsupported)}")
     if diagnoses(answer):

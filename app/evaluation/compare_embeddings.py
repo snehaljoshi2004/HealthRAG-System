@@ -9,12 +9,16 @@ because a smaller model needs less memory (which decides where the app can be ho
 For each model it:
   1. builds a temporary index from app/data/raw (same chunks as the app; your uploads and
      your real index are not touched),
-  2. runs the same 80-question benchmark as app/evaluation/benchmark.py,
+  2. runs the same 94-question benchmark as app/evaluation/benchmark.py,
   3. records size, index build time and search speed.
 
 Run (needs internet the first time, to download each model; no LLM needed):
     python -m app.evaluation.compare_embeddings
     python -m app.evaluation.compare_embeddings --only bge-small "bge-small + instruction"
+    python -m app.evaluation.compare_embeddings --only bge-small --chunk-sizes 450 600 800
+--chunk-sizes tests how long the passages should be (in tokens; the app uses 800), and is not saved.
+Don't compare much shorter ones this way: a hit needs half of the right passage in one piece, and at
+200 tokens 13 of the 94 right passages are cut up so much that they can never count as found.
 Results: a table, and app/evaluation/results/embedding_comparison.json
 (only with all questions and k = 5; a quick check with --limit or --k is not saved).
 """
@@ -52,20 +56,21 @@ def model_size(embeddings):
     return round(params / 1e6, 1), round(params * 4 / 2**20), model.get_sentence_embedding_dimension()
 
 
-def evaluate(label, model_name, instruction, questions, k, work):
+def evaluate(label, model_name, instruction, questions, k, work, chunk_size=None):
     """Build a temporary index with this model and benchmark it."""
     import torch
     from app.ingestion.ingestion import HealthcareDocumentIngestor
     from app.retrieval.retriever import HybridRetriever, load_embeddings
 
-    folder = os.path.join(work, label.replace(" ", "_").replace("+", "plus"))
+    folder = os.path.join(work, label.replace(" ", "_").replace("+", "plus").replace(",", ""))
     start = time.perf_counter()
     embeddings = load_embeddings(model_name, instruction=instruction)
     load_seconds = time.perf_counter() - start
     params_m, weights_mb, dims = model_size(embeddings)
 
     ingestor = HealthcareDocumentIngestor(persist_directory=os.path.join(folder, "chroma_db"),
-                                          embeddings=embeddings, embedding_model=model_name)
+                                          embeddings=embeddings, embedding_model=model_name,
+                                          **({"chunk_size": chunk_size, "chunk_overlap": chunk_size // 8} if chunk_size else {}))
     # The built-in documents only: uploads are personal and would make the comparison depend on who runs it
     chunks = ingestor.chunk_documents(ingestor.collect_documents(str(RAW_DIR), uploads_directory=""))
     start = time.perf_counter()
@@ -110,6 +115,8 @@ def main():
                         help="labels or model names to test, e.g. --only bge-small \"bge-small + instruction\"")
     parser.add_argument("--k", type=positive, default=STANDARD_K)
     parser.add_argument("--limit", type=positive, default=None, help="only the first N questions (not saved)")
+    parser.add_argument("--chunk-sizes", nargs="+", type=positive, default=None, metavar="TOKENS",
+                        help="test these passage lengths instead of the app's 800 (not saved)")
     args = parser.parse_args()
     unknown = [name for name in args.only or [] if not any(name in c[:2] for c in CANDIDATES)]
     if unknown:
@@ -117,17 +124,19 @@ def main():
     logging.disable(logging.INFO)
 
     questions, skipped = load_questions(args.limit)
-    print(f"Answerable questions: {len(questions)} (skipped {skipped} whose passage is not in app/data/raw)")
+    print(f"Answerable questions: {len(questions)} (skipped {skipped} whose passage is not in app/data/raw as text)")
     work = tempfile.mkdtemp(prefix="embed_compare_")
     results = []
     try:
         chosen = [c for c in CANDIDATES if not args.only or c[0] in args.only or c[1] in args.only]
-        for label, name, instruction, note in chosen:
+        runs = [(f"{c[0]}, {size} tokens" if size else c[0], *c[1:], size)
+                for c in chosen for size in args.chunk_sizes or [None]]
+        for label, name, instruction, note, size in runs:
             print(f"\n{label} ({name}) ...", flush=True)
             try:
-                results.append(evaluate(label, name, instruction, questions, args.k, work))
+                results.append(evaluate(label, name, instruction, questions, args.k, work, size))
                 results[-1]["note"] = note
-                print(f"  done: {results[-1]['params_millions']}M parameters, "
+                print(f"  done: {results[-1]['params_millions']}M parameters, {results[-1]['chunks']} passages, "
                       f"index built in {results[-1]['index_seconds']} s")
             except Exception as e:      # a model that fails to download shouldn't stop the others
                 results.append({"label": label, "model": name, "note": note,
@@ -137,6 +146,9 @@ def main():
         shutil.rmtree(work, ignore_errors=True)   # Windows may keep a file open; that's fine
 
     print_results(results, args.k)
+    if args.chunk_sizes:
+        print("\nNot saved: this was a test of passage lengths")
+        return
     if not is_full_run(args):
         print(f"\nQuick check, not saved: only a run on all questions with k = {STANDARD_K} is saved")
         return

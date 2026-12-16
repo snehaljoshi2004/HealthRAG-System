@@ -41,6 +41,10 @@ DEFAULT_EMBEDDING_MODEL = "BAAI/bge-small-en-v1.5"
 LEGACY_EMBEDDING_MODEL = "pritamdeka/BioBERT-mnli-snli-scinli-scitail-mednli-stsb"
 EMBEDDING_MODEL = settings.text("EMBEDDING_MODEL", DEFAULT_EMBEDDING_MODEL)
 INDEX_MODEL_FILE = "embedding_model.txt"
+# Raise this when ingestion changes what it stores, so that an index built before is not used
+# any more without anyone noticing. 2: pictures and split marks are removed from the text.
+# 3: lab report summaries list other names of the tests.
+INDEX_VERSION = 3
 
 # The cross-encoder reranker is off by default: with bge-small, hybrid search alone
 # matched or beat hybrid + reranker (Hit@5 86% vs 82%) and is about 10 times faster.
@@ -81,7 +85,7 @@ def load_embeddings(model_name: str = EMBEDDING_MODEL, device: str = None,
 def write_index_model(persist_directory: str, model_name: str) -> None:
     os.makedirs(persist_directory, exist_ok=True)
     with open(os.path.join(persist_directory, INDEX_MODEL_FILE), "w", encoding="utf-8") as f:
-        f.write(model_name)
+        f.write(f"{model_name}\n{INDEX_VERSION}\n")
 
 
 def index_model(persist_directory: str):
@@ -90,12 +94,19 @@ def index_model(persist_directory: str):
     path = os.path.join(persist_directory, INDEX_MODEL_FILE)
     if os.path.exists(path):
         with open(path, encoding="utf-8") as f:
-            return f.read().strip()
+            return f.readline().strip()
     return LEGACY_EMBEDDING_MODEL if os.path.isdir(persist_directory) else None
 
 
 class IndexNotReady(RuntimeError):
     """There is no usable index: not built yet, being rebuilt, or built with another model."""
+
+
+def index_version(persist_directory: str) -> int:
+    """The INDEX_VERSION that built the index (the second line of the file; 1 if there is none)."""
+    with open(os.path.join(persist_directory, INDEX_MODEL_FILE), encoding="utf-8") as f:
+        lines = f.read().split()
+    return int(lines[1]) if len(lines) > 1 and lines[1].isdecimal() else 1
 
 
 def check_index_model(persist_directory: str, model_name: str) -> None:
@@ -113,6 +124,12 @@ def check_index_model(persist_directory: str, model_name: str) -> None:
             f"The index in {persist_directory} was built with {built_with}, but EMBEDDING_MODEL is "
             f"{model_name}. Rebuild it with: python -m app.ingestion.ingestion "
             f"(or set EMBEDDING_MODEL back to {built_with}).")
+    if (os.path.exists(os.path.join(persist_directory, INDEX_MODEL_FILE))
+            and index_version(persist_directory) != INDEX_VERSION):
+        raise IndexNotReady(
+            f"The index in {persist_directory} was built by another version of the app, which read "
+            f"the documents differently. Rebuild it with: python -m app.ingestion.ingestion "
+            f"(your uploads are kept).")
 
 
 class HybridRetriever:
@@ -355,6 +372,18 @@ class HybridRetriever:
         tried first, but it can disagree with the order: for the Babinski question the
         right passage, ranked first, had the lowest similarity.)"""
         return candidate['rrf_score'] / (2.0 / (self.RRF_K + 1))
+
+    def own_results(self, query: str) -> Document:
+        """The summary of the person's uploaded lab report that fits the question best (the newest
+        if none fits better), or None if there is no lab report."""
+        with self._lock:
+            chunks, bm25 = self.chunks, self.bm25
+        reports = [i for i, c in enumerate(chunks) if c['metadata'].get('uploaded') and c['metadata'].get('lab_summary')]
+        if not reports:
+            return None
+        scores = bm25.get_scores(self._tokenize(query))
+        best = max(reports, key=lambda i: (scores[i], i))
+        return Document(page_content=chunks[best]['text'], metadata=chunks[best]['metadata'])
 
     def retrieve(self, query: str, k: int = 5, use_reranker: bool = None,
                  include_uploads: bool = True) -> List[Tuple[Document, float]]:

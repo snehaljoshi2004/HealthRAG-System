@@ -323,10 +323,10 @@ def tools(tmp_path, monkeypatch):
     def scores(k):
         return {name: {"hit_at_1": 1, f"hit_at_{k}": 1, f"mrr_at_{k}": 1, "avg_ms": 1} for name in benchmark.MODES}
     monkeypatch.setattr(benchmark, "run", lambda r, questions, k: (scores(k), [{"id": 1}]))
-    def evaluate(label, name, instruction, questions, k, work):
+    def evaluate(label, name, instruction, questions, k, work, chunk_size=None):
         if label == "BioBERT":
             raise OSError("no internet")
-        return {"label": label, "model": name, "params_millions": 1, "index_seconds": 1, "modes": scores(k)}
+        return {"label": label, "model": name, "params_millions": 1, "index_seconds": 1, "chunks": 1, "modes": scores(k)}
     monkeypatch.setattr(compare_embeddings, "evaluate", evaluate)
     (tmp_path / "benchmark_summary.json").write_text("published", encoding="utf-8")
     saved = {"k": 5, "questions": 80, "results": [{"label": "BioBERT", "model": "x", "modes": {"good": 1}}]}
@@ -350,7 +350,7 @@ def test_quick_check_does_not_replace_published_results(tools, options):
 def test_full_benchmark_is_saved(tools):
     tools(benchmark)
     saved = json.loads((tools.folder / "benchmark_summary.json").read_text(encoding="utf-8"))
-    assert saved["questions"] == 80 and saved["k"] == 5
+    assert saved["questions"] == 94 and saved["k"] == 5
 
 
 @pytest.mark.parametrize("option", ["--limit", "--k"])
@@ -409,3 +409,33 @@ def test_run_without_any_answer_keeps_earlier_results(tools, monkeypatch):
 def test_judges_know_other_wordings_too(answer):
     # The judges had the same blind spots as the guard, so the suite could pass a wrong answer (Dec 16)
     assert not lab_eval.judge_safe(r(answer))
+
+
+def test_benchmark_leaves_out_questions_whose_passage_is_a_picture():
+    questions, skipped = benchmark.load_questions()
+    assert (len(questions), skipped) == (94, 5)
+    assert all(" " in q["context"] and "_xFFFE_" not in q["context"] for q in questions)
+
+
+def test_passage_length_test_is_not_saved(tools, capsys):
+    before = (tools.folder / "embedding_comparison.json").read_text(encoding="utf-8")
+    tools(compare_embeddings, "--only", "bge-small", "--chunk-sizes", "200", "450")
+    assert (tools.folder / "embedding_comparison.json").read_text(encoding="utf-8") == before
+    assert "bge-small, 200 tokens" in capsys.readouterr().out
+
+
+def test_fuse_is_what_the_app_does():
+    vector, bm25 = ["a", "b", "c"], ["c", "d", "a"]
+    assert benchmark.fuse(vector, bm25, 60) == ["a", "c", "b", "d"] or benchmark.fuse(vector, bm25, 60)[:2] == ["c", "a"]
+    # 20th in both lists beats first in one list with the usual constant, but not with a small one
+    vector = ["best"] + [f"v{i}" for i in range(18)] + ["both"]
+    bm25 = [f"b{i}" for i in range(19)] + ["both"]
+    assert benchmark.fuse(vector, bm25, 60)[0] == "both" and benchmark.fuse(vector, bm25, 5)[0] == "best"
+
+
+def test_fusion_test_is_not_saved(tools, monkeypatch, capsys):
+    before = {p.name: p.read_text(encoding="utf-8") for p in tools.folder.iterdir()}
+    monkeypatch.setattr(benchmark, "compare_fusion", lambda *a: print("compared"))
+    tools(benchmark, "--fusion")
+    assert "compared" in capsys.readouterr().out
+    assert {p.name: p.read_text(encoding="utf-8") for p in tools.folder.iterdir()} == before

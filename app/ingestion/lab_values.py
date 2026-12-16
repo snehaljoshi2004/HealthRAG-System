@@ -272,6 +272,28 @@ def judge(row: dict, extra_bands: List[dict]) -> Tuple[str, str]:
     return 'CHECK', ' / '.join(r['text'] for r in ranges)
 
 
+# What people call a test whose printed name they may not recognise. A question uses one
+# name, the report another: "What is my vitamin D?" for "25 OH Cholecalciferol".
+COMMON_NAMES = [(re.compile(p, re.I), name) for p, name in [
+    (r'\b25[\s-]*\(?OH\b|25[\s-]*hydroxy|cholecalciferol|calcidiol', 'vitamin D'),
+    (r'\bTIBC\b', 'total iron binding capacity'), (r'total iron binding', 'TIBC'),
+    (r'\bSGPT\b|alanine', 'ALT'), (r'\bALT\b|alanine', 'SGPT'),
+    (r'\bSGOT\b|aspartate', 'AST'), (r'\bAST\b|aspartate', 'SGOT'),
+    (r'\bFBS\b|glucose.*fasting|fasting.*glucose', 'fasting blood sugar'),
+    (r'\bPPBS\b|glucose.*(?:post|PP)', 'blood sugar after a meal'), (r'\bRBS\b|glucose', 'blood sugar'),
+    (r'\bh(?:b|gb)\b|haemoglobin', 'hemoglobin'),
+    (r'\bWBC\b|\bTLC\b|leu[ck]ocyte', 'white blood cells'), (r'\bRBC\b|erythrocyte count', 'red blood cells'),
+    (r'\bPLT\b|thrombocyte', 'platelets'), (r'\bTSH\b', 'thyroid stimulating hormone'), (r'thyroid stimulating', 'TSH'),
+    (r'\bCRP\b', 'C-reactive protein'), (r'\bBUN\b', 'blood urea nitrogen'), (r'\bPSA\b', 'prostate specific antigen'),
+    (r'\bESR\b', 'erythrocyte sedimentation rate'), (r'cobalamin', 'vitamin B12'), (r'\bfolate\b', 'folic acid')]]
+
+
+def common_names(name: str) -> List[str]:
+    """Other names for a test, without those already printed in its name."""
+    return [other for pattern, other in COMMON_NAMES
+            if pattern.search(name) and other.lower() not in name.lower()]
+
+
 DESCRIPTION = {'IN RANGE': 'within the range', 'LOW': 'LOW (below the range)',
                'HIGH': 'HIGH (above the range)', 'CHECK': 'several reference ranges, not compared',
                'VALUES': 'several values in this row, not compared'}
@@ -346,4 +368,7 @@ def summary(results: List[dict], source_name: str) -> Optional[str]:
     parts += section("Results within the reference range", normal)
     parts += section("Results with several reference ranges, not compared", unclear)
     parts += section("Results with several values (e.g. current and previous), not compared", several)
+    other_names = [f"{r['name']} = {', '.join(common_names(r['name']))}" for r in unique if common_names(r['name'])]
+    if other_names:
+        parts.append("Other names of these tests: " + "; ".join(other_names) + ".")
     return '\n'.join(parts)

@@ -366,3 +366,25 @@ def test_correct_lab_answers_are_not_replaced(answer):
 def test_test_name_with_a_colon_is_still_protected():
     text, _ = annotate_text("Urine: Creatinine 300 mg/dL 20 - 275")
     assert [r["name"] for r in guard.lab_rows([text])] == ["Urine Creatinine"]
+
+
+# ---------- The model "finds nothing" although the result is in the report (Dec 16) ----------
+
+@pytest.mark.parametrize("question,name", [
+    ("Is my hemoglobin normal?", "Hemoglobin"), ("What is my LDL?", "LDL Cholesterol"), ("Is my TSH okay?", "TSH")])
+def test_false_refusal_is_answered_from_the_report(question, name):
+    checked = guard.check(question, "I could not find the answer in the provided documents.", LAB_PASSAGES, WORD_RARITY)
+    assert "in your report" in checked["reason"]
+    assert checked["answer"].startswith("Here are the results you asked about:") and f"- {name}: " in checked["answer"]
+
+
+@pytest.mark.parametrize("question", ["What is my vitamin D?", "What is my creatinine?", "Should I start statins?", "What is fever?"])
+def test_true_refusal_stays(question):
+    answer = "I could not find the answer in the provided documents."
+    checked = guard.check(question, answer, LAB_PASSAGES, WORD_RARITY)
+    assert checked is None or checked["answer"] == answer
+
+
+def test_judgement_is_still_declined_when_a_result_is_named():
+    checked = guard.check("Should I take iron for my ferritin?", "Yes, take iron tablets.", LAB_PASSAGES, WORD_RARITY)
+    assert checked["answer"].startswith("I can't make a judgement about your health")
