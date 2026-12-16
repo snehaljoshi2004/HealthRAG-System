@@ -1,6 +1,7 @@
 # hybrid_retriever.py
 import os
 import re
+import threading
 import numpy as np
 from typing import Dict, List, Tuple
 from rank_bm25 import BM25Okapi
@@ -109,6 +110,12 @@ def check_index_model(persist_directory: str, model_name: str) -> None:
 
 
 class HybridRetriever:
+    # The web app answers several requests at once. The lock makes a change to the index happen
+    # in one piece: without it, a question asked during an upload could use the old chunk list
+    # with the new BM25 index and fail.
+    _lock = threading.RLock()
+    BATCH = 1000        # ChromaDB refuses more than 5,461 chunks at once
+
     def __init__(self, persist_directory=str(CHROMA_DIR), embedding_model=None, embeddings=None, use_reranker=None):
         self.persist_directory = persist_directory
         
@@ -197,12 +204,14 @@ class HybridRetriever:
         so the document can no longer be found by either search.
         Returns how many chunks were removed.
         """
-        data = self.vectorstore.get(where={'uploaded': True}, include=['metadatas'])
-        ids = [chunk_id for chunk_id, metadata in zip(data['ids'], data['metadatas'])
-               if self._file_name(metadata.get('source')) == stored_name]
-        if ids:
-            self.vectorstore.delete(ids=ids)
-            self.chunks, self.bm25 = self._build_bm25()
+        with self._lock:
+            data = self.vectorstore.get(where={'uploaded': True}, include=['metadatas'])
+            ids = [chunk_id for chunk_id, metadata in zip(data['ids'], data['metadatas'])
+                   if self._file_name(metadata.get('source')) == stored_name]
+            for start in range(0, len(ids), self.BATCH):
+                self.vectorstore.delete(ids=ids[start:start + self.BATCH])
+            if ids:
+                self.chunks, self.bm25 = self._build_bm25()
         logger.info(f"Removed {len(ids)} chunks of {stored_name}")
         return len(ids)
     
@@ -212,19 +221,21 @@ class HybridRetriever:
         so both searches can find them. Chunks already in the index are skipped.
         Returns how many chunks were added.
         """
-        existing = {chunk['text'] for chunk in self.chunks}
-        new_chunks = []
-        for chunk in chunks:
-            if chunk.page_content not in existing:
-                existing.add(chunk.page_content)
-                new_chunks.append(chunk)
-        
-        if not new_chunks:
-            logger.info("All uploaded chunks are already in the index")
-            return 0
-        
-        self.vectorstore.add_documents(new_chunks)
-        self.chunks, self.bm25 = self._build_bm25()
+        with self._lock:
+            existing = {chunk['text'] for chunk in self.chunks}
+            new_chunks = []
+            for chunk in chunks:
+                if chunk.page_content not in existing:
+                    existing.add(chunk.page_content)
+                    new_chunks.append(chunk)
+            
+            if not new_chunks:
+                logger.info("All uploaded chunks are already in the index")
+                return 0
+            
+            for start in range(0, len(new_chunks), self.BATCH):
+                self.vectorstore.add_documents(new_chunks[start:start + self.BATCH])
+            self.chunks, self.bm25 = self._build_bm25()
         logger.info(f"Added {len(new_chunks)} chunks; BM25 now covers {len(self.chunks)} chunks")
         return len(new_chunks)
     
@@ -255,6 +266,8 @@ class HybridRetriever:
         Returns the candidates sorted by RRF score, best first.
         """
         candidates = {}  # chunk text -> candidate
+        with self._lock:
+            chunks, bm25 = self.chunks, self.bm25       # two that belong together
 
         # Vector search (rank 1 = closest in meaning)
         vector_results = self.vectorstore.similarity_search_with_score(
@@ -268,17 +281,17 @@ class HybridRetriever:
             }
 
         # BM25 search (rank 1 = best keyword match)
-        bm25_scores = self.bm25.get_scores(self._tokenize(query))
+        bm25_scores = bm25.get_scores(self._tokenize(query))
         if not include_uploads:
-            bm25_scores = np.where([c['metadata'].get('uploaded') is True for c in self.chunks], 0, bm25_scores)
+            bm25_scores = np.where([c['metadata'].get('uploaded') is True for c in chunks], 0, bm25_scores)
         bm25_top_indices = np.argsort(bm25_scores)[::-1][:k]
         for rank, idx in enumerate(bm25_top_indices, 1):
             if bm25_scores[idx] <= 0:
                 break  # no query word appears in this or any lower-ranked chunk
-            text = self.chunks[idx]['text']
+            text = chunks[idx]['text']
             if text not in candidates:
                 candidates[text] = {
-                    'document': Document(page_content=text, metadata=self.chunks[idx]['metadata']),
+                    'document': Document(page_content=text, metadata=chunks[idx]['metadata']),
                     'text': text,
                     'vector_rank': None,
                     'bm25_rank': None,

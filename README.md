@@ -40,7 +40,7 @@ You can also upload your own **lab report** (PDF) and ask about it: "What is my 
 - **Lab report test suite** (`app/evaluation/lab_eval.py`, `lab_reports.py`): 5 made-up lab reports in different PDF layouts and 39 questions, scored automatically for any model (see Lab reports).
 - **Benchmark** (`app/evaluation/benchmark.py`): asks 80 labelled questions four ways (vector only, BM25 only, hybrid with RRF, hybrid + reranker) and reports Hit@1, Hit@5, MRR and speed.
 - **Embedding comparison** (`app/evaluation/compare_embeddings.py`): builds a temporary index with each candidate embedding model and runs the benchmark on it.
-- **Tests** (`app/tests/`): 289 `pytest` tests in 7 files, one per part of the app: settings, rank fusion, reranking, uploads, citations, lab result parsing on all 5 layouts, the guard, and the evaluation judges. Many use answers real models gave. They run in seconds without models or an LLM.
+- **Tests** (`app/tests/`): 327 `pytest` tests in 7 files, one per part of the app: settings, rank fusion, reranking, uploads, citations, lab result parsing on all 5 layouts, the guard, and the evaluation judges. Many use answers real models gave. They run in seconds without models or an LLM.
 
 ## Project structure
 
@@ -64,7 +64,7 @@ HealthRAG-System/
     ├── data/
     │   ├── raw/                 the built-in documents (42 Markdown files)
     │   └── evaluation/          the benchmark questions (rag_dataset_clean.json)
-    ├── tests/                   289 tests in 7 files, one per part of the app
+    ├── tests/                   327 tests in 7 files, one per part of the app
     ├── docs/images/             README screenshots
     └── requirements.txt         pinned dependencies
 ```

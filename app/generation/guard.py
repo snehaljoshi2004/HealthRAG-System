@@ -17,7 +17,7 @@ touched, so normal medical questions work as before.
 import re
 from typing import Dict, List, Optional
 
-from app.ingestion.lab_values import NORMAL_BANDS
+from app.ingestion.lab_values import is_normal_band
 
 # One labelled row, as written by app/ingestion/lab_values.describe()
 ROW = re.compile(r"^\s*(?:-\s*)?(?P<name>[^:\n]{1,80}): result (?P<value>[^;\n]+); "
@@ -152,7 +152,7 @@ def flagged_rows(rows: List[Dict]) -> List[Dict]:
     """Results outside their range, or in a band that isn't the normal one."""
     return [r for r in rows if r["status"] in ("LOW", "HIGH") or (
         r["status"] != "IN RANGE" and not r["status_text"].startswith("several")
-        and r["status_text"].split()[0].lower() not in NORMAL_BANDS)]
+        and not is_normal_band(r["status_text"].split(" band")[0]))]
 
 
 def _words_in_a_sentence(answer: str, name: str) -> bool:

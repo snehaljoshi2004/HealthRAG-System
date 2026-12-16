@@ -5,6 +5,7 @@ import os
 import sys
 import types
 
+from langchain.schema import Document
 from langchain.text_splitter import RecursiveCharacterTextSplitter
 from pypdf import PdfWriter
 import pytest
@@ -320,3 +321,74 @@ def test_api_survives_any_k(web, k, used):
                                content_type="application/json")
     assert response.status_code == 200
     assert web.retriever.asked == [("als", used, True)]
+
+
+def test_double_click_on_upload_keeps_the_file(web):
+    import threading
+    for i in range(10):
+        content = f"Text number {i}".encode()
+        def send():
+            web.module.app.test_client().post("/upload", data={"files[]": [(io.BytesIO(content), "a.txt")]},
+                                              content_type="multipart/form-data")
+        threads = [threading.Thread(target=send) for _ in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert len(web.files()) == len(web.retriever.stored) == i + 1
+
+
+def test_upload_that_fails_halfway_leaves_nothing_behind(web, monkeypatch):
+    def fail(chunks):
+        web.retriever.stored += chunks
+        raise RuntimeError("disk full")
+    monkeypatch.setattr(web.retriever, "add_documents", fail)
+    assert web.upload(("a.txt", b"Some text")) == ["Could not add a.txt: disk full"]
+    assert web.files() == [] and web.retriever.stored == []
+
+
+def test_file_deleted_by_hand_can_still_be_removed_or_put_back(web, tmp_path):
+    web.upload(("a.txt", b"Some text"))
+    name = web.files()[0]
+    (tmp_path / "uploads" / name).unlink()
+    assert "file deleted, still searched" in web.client.get("/upload").get_data(as_text=True)
+    web.upload(("a.txt", b"Some text"))
+    assert web.files() == [name]
+    (tmp_path / "uploads" / name).unlink()
+    web.client.post(f"/uploads/{name}/delete")
+    assert web.retriever.stored == []
+
+
+def test_pages_work_when_the_uploads_folder_was_deleted(web, tmp_path):
+    (tmp_path / "uploads").rmdir()
+    assert web.client.get("/").status_code == web.client.get("/upload").status_code == 200
+
+
+def test_other_websites_cannot_send_forms(web):
+    for url in ("/upload", "/uploads/x/delete", "/query", "/api/query"):
+        assert web.client.post(url, headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403
+        assert web.client.post(url, headers={"Sec-Fetch-Site": "same-origin"}).status_code != 403
+
+
+def test_damaged_results_file_does_not_break_the_page(web, tmp_path, monkeypatch):
+    (tmp_path / "benchmark_summary.json").write_text('{"k": 5, "mod', encoding="utf-8")
+    monkeypatch.setattr(web.module, "RESULTS_DIR", tmp_path)
+    page = web.client.get("/evaluate")
+    assert page.status_code == 200 and "No benchmark results yet" in page.get_data(as_text=True)
+
+
+def test_document_text_never_ends_up_inside_a_button(web, monkeypatch):
+    # Quotes in a passage ended the Copy button's onclick, and the rest could run as code (Dec 16)
+    passage = Document(page_content='He said "x" onmouseover=alert(1) <script>alert(2)</script>', metadata={"source": "u"})
+    monkeypatch.setattr(web.retriever, "retrieve", lambda *a, **k: [(passage, 0.9)])
+    monkeypatch.setattr(web.module.generator, "generate", lambda *a, **k: {"answer": "A [1]", "cited": [1]})
+    web.client.post("/query", data={"question": "q"})
+    page = web.client.get("/results").get_data(as_text=True)
+    assert page.count("onmouseover") == 1               # only in the passage itself, escaped
+    assert "&#34;x&#34; onmouseover=alert(1) &lt;script&gt;" in page
+
+
+def test_every_page_has_the_tab_icon(web):
+    assert 'rel="icon"' in web.client.get("/").get_data(as_text=True)
+    icon = web.client.get("/static/favicon.svg")
+    assert icon.status_code == 200 and icon.mimetype == "image/svg+xml"

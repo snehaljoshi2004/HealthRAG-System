@@ -234,3 +234,60 @@ def test_report_with_previous_results_is_still_protected():
 def test_number_in_the_test_name_is_not_the_result(line, name, value, status):
     result = annotate_text(line)[1][0]
     assert (result["name"], result["value_text"], result["status"]) == (name, value, status)
+
+
+# ---------- Labels, decimal commas and sentences that were misread (Dec 16) ----------
+
+@pytest.mark.parametrize("value,status,flagged", [
+    ("5.2", "NON-DIABETIC", False), ("6.0", "PRE-DIABETIC", True), ("7.1", "DIABETIC", True)])
+@pytest.mark.parametrize("split", [False, True])
+def test_hba1c_bands(value, status, flagged, split):
+    # "Non-Diabetic" was read as "Diabetic": a healthy HbA1c was called diabetic
+    from app.generation import guard
+    bands = "Non-Diabetic: < 5.7 Pre-Diabetic: 5.7 - 6.4 Diabetic: > 6.4"
+    if split:
+        bands = bands.replace(" Pre", "\nPre").replace(" Diabetic", "\nDiabetic")
+    text, results = annotate_text(f"HbA1c {value} % {bands}")
+    assert results[0]["status"] == status
+    assert bool(guard.flagged_rows(guard.lab_rows([text]))) is flagged
+    report = summary(results * 3, "r.pdf")
+    assert ("outside the reference range: none" in report) is not flagged
+
+
+@pytest.mark.parametrize("line,status", [
+    ("Glucose 85 mg/dL Fasting: 70 - 100", "IN RANGE"),             # was listed as outside its range
+    ("Glucose 130 mg/dL Fasting: 70 - 100", "HIGH"),
+    ("Hemoglobin 13.5 g/dL Range: 12.0 - 15.0", "IN RANGE"),
+    ("Hemoglobin 10.5 g/dL Reference Range: 12.0 - 15.0", "LOW"),
+    ("Vitamin D 18 ng/mL Sufficiency: 30 - 100", "LOW"),
+    ("Vitamin D 18 ng/mL Deficiency: < 10", "CHECK"),               # no normal range given
+    ("Progesterone 12 ng/mL Follicular: 0.1 - 0.9 Luteal: 1.8 - 23.9", "CHECK"),
+    ("CRP 0.5 mg/L Low risk: < 1.0 High risk: > 3.0", "LOW RISK")])
+def test_what_a_label_means(line, status):
+    result = annotate_text(line)[1][0]
+    assert result["status"] == status and result["lab_flag"] == ""
+
+
+@pytest.mark.parametrize("line,value,status", [
+    ("Hemoglobin 10,8 g/dL 12,0 - 15,0", 10.8, "LOW"),              # was read as 108
+    ("Potassium 5,6 mmol/L 3,5 - 5,10", 5.6, "HIGH"),               # was called within the range
+    ("TSH 1,234 mIU/L 0,35 - 4,94", 1.234, "IN RANGE"),
+    ("WBC 7,200 /cumm 4,000 - 11,000", 7200, "IN RANGE"),
+    ("Platelets 1,20,000 /cumm 1,50,000 - 4,50,000", 120000, "LOW"),
+    ("1,25 OH Vitamin D 45 pg/mL 18 - 72", 45, "IN RANGE"),
+    ("HbA1c 5.9% 4.0 - 5.6", 5.9, "HIGH"), ("Hemoglobin 10.8g/dL 12.0 - 15.0", 10.8, "LOW")])
+def test_commas_and_glued_units(line, value, status):
+    result = annotate_text(line)[1][0]
+    assert (result["value"], result["status"]) == (value, status)
+
+
+@pytest.mark.parametrize("line", [
+    "Take 2 tablets 3 - 4 times daily", "Sample 12 - 15 Dec 2026", "Visit 3 on 12 - 14 weeks",
+    "2. pp. 1970 - 1974: Chapter 62 Aortic Regurgitation", "Hemoglobin 13 g/dL 15.0 - 12.0"])
+def test_lines_that_are_not_results_stay_as_they_are(line):
+    assert annotate_text(line) == (line, [])
+
+
+def test_html_lists_and_definitions_stay_apart():
+    html = "<dl><dt>Dose</dt><dd>5 mg</dd></dl><pre>x</pre><blockquote>q</blockquote>"
+    assert HealthcareDocumentIngestor.html_to_text(html) == "Dose\n5 mg\nx\nq"

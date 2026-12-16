@@ -229,3 +229,46 @@ def test_comparison_runs_are_merged_not_overwritten(tmp_path, monkeypatch):
     saved = json.loads((tmp_path / "embedding_comparison.json").read_text())["results"]
     assert [r["label"] for r in saved] == ["BioBERT", "bge-small"]
     assert saved[1]["modes"] == {"v": 2}
+
+
+def test_question_during_an_upload_sees_matching_chunks_and_index():
+    # An upload replaces the chunk list and the BM25 index. A question between the two failed (Dec 16)
+    import threading
+    r = make_retriever()
+    texts = [c["text"] for c in r.chunks]
+    r._build_bm25 = lambda: ([{"text": t, "metadata": {}} for t in texts], BM25Okapi([t.split() for t in texts]))
+    r.vectorstore.add_documents = lambda docs: texts.extend(d.page_content for d in docs)
+    r.vectorstore.delete = lambda ids: texts.__delitem__(slice(4, None))
+    r.vectorstore.get = lambda where, include: {"ids": texts[4:], "metadatas": [{"source": "u"}] * len(texts[4:])}
+    errors, done = [], threading.Event()
+    def ask():
+        while not done.is_set():
+            try:
+                r.hybrid_search("question word7", k=50)
+            except Exception as e:
+                errors.append(repr(e))
+    threads = [threading.Thread(target=ask) for _ in range(3)]
+    for t in threads:
+        t.start()
+    for _ in range(60):
+        assert r.add_documents([Document(page_content=f"question word{i}") for i in range(30)]) == 30
+        assert r.remove_uploaded_file("u") == 30
+    done.set()
+    for t in threads:
+        t.join()
+    assert errors == []
+
+
+def test_big_upload_is_added_and_removed_in_batches():
+    r = make_retriever()
+    sizes = []
+    def limited(items):
+        sizes.append(len(items))
+        assert len(items) <= 5461, "ChromaDB's limit"
+    r.vectorstore.add_documents = limited
+    r.vectorstore.delete = lambda ids: limited(ids)
+    r.vectorstore.get = lambda where, include: {"ids": list(range(6000)), "metadatas": [{"source": "big"}] * 6000}
+    r._build_bm25 = lambda: (r.chunks, r.bm25)
+    assert r.add_documents([Document(page_content=f"text {i}") for i in range(6000)]) == 6000
+    assert r.remove_uploaded_file("big") == 6000
+    assert sum(sizes) == 12000

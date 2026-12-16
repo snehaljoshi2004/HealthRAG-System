@@ -2,9 +2,11 @@
 
 document.addEventListener('DOMContentLoaded', function () {
 
-    // ── Auto-hide flash alerts after 5s ──
+    // ── Auto-hide "it worked" messages after 5s ──
+    // Only those: errors and warnings stay until closed, and notes that are part of a
+    // page (e.g. "the LLM is not running") have no close button and always stay.
     setTimeout(function () {
-        document.querySelectorAll('.alert:not(.alert-permanent)').forEach(function (el) {
+        document.querySelectorAll('.alert-dismissible.alert-success, .alert-dismissible.alert-info').forEach(function (el) {
             el.style.transition = 'opacity 0.4s';
             el.style.opacity = '0';
             setTimeout(function () { if (el.parentNode) el.remove(); }, 400);
@@ -42,29 +44,32 @@ document.addEventListener('DOMContentLoaded', function () {
         el.style.animationDelay = (i * 0.07) + 's';
     });
 
-    // ── Copy-to-clipboard (global) ──
-    window.copyToClipboard = function (button, text) {
-        navigator.clipboard.writeText(text).then(function () {
+    // ── Copy a passage ──
+    // The text is read from the page. It must never be written into the button's onclick:
+    // quotes in a document would end the attribute, and the rest could run as code.
+    window.copyPassage = function (button) {
+        const text = button.closest('.card').querySelector('.result-content').textContent;
+        function done() {
             const orig = button.innerHTML;
             button.innerHTML = '<i class="fas fa-check me-1"></i>Copied';
-            button.classList.replace('btn-outline-secondary', 'btn-success');
-            setTimeout(function () {
-                button.innerHTML = orig;
-                button.classList.replace('btn-success', 'btn-outline-secondary');
-            }, 2000);
-        }).catch(function () {
-            // Fallback for older browsers
+            button.disabled = true;
+            setTimeout(function () { button.innerHTML = orig; button.disabled = false; }, 2000);
+        }
+        function copyOldWay() {
             const ta = document.createElement('textarea');
             ta.value = text;
             document.body.appendChild(ta);
             ta.select();
-            document.execCommand('copy');
-            document.body.removeChild(ta);
-        });
+            if (document.execCommand('copy')) done();
+            ta.remove();
+        }
+        // Browsers offer navigator.clipboard only on https and localhost
+        if (navigator.clipboard) navigator.clipboard.writeText(text).then(done, copyOldWay);
+        else copyOldWay();
     };
 
     // ── Bootstrap tooltips ──
     document.querySelectorAll('[title]').forEach(function (el) {
-        new bootstrap.Tooltip(el);
+        if (window.bootstrap) new bootstrap.Tooltip(el);     // not loaded when offline
     });
 });

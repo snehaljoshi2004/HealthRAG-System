@@ -78,7 +78,9 @@ class HealthcareDocumentIngestor:
         separated by a space, so "Hemoglobin" and "10.8" don't become one word."""
         class TextExtractor(HTMLParser):
             SKIP = {'script', 'style', 'head', 'noscript'}
-            BLOCK = {'p', 'div', 'br', 'li', 'tr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'section', 'article', 'table'}
+            BLOCK = {'p', 'div', 'br', 'li', 'tr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'section', 'article', 'table',
+                     'ul', 'ol', 'dl', 'dt', 'dd', 'pre', 'blockquote', 'hr', 'option', 'caption', 'figcaption',
+                     'main', 'header', 'footer', 'nav', 'aside', 'form', 'address', 'details', 'summary'}
             def __init__(self):
                 super().__init__()
                 self.parts, self.skipping = [], 0

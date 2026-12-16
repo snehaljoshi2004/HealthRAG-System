@@ -11,6 +11,7 @@ import json
 import os
 import re
 import secrets
+import threading
 
 # Templates and static files sit next to this file, in app/web/templates and app/web/static
 app = Flask(__name__)
@@ -79,30 +80,92 @@ def index_file(stored_name):
     # Goes to ChromaDB and rebuilds BM25, so both searches find the new chunks
     return retriever.add_documents(ingestor.chunk_documents(documents))
 
+def stored_uploads():
+    """Names of the uploaded files. The folder is made again if someone deleted it."""
+    folder = app.config['UPLOAD_FOLDER']
+    os.makedirs(folder, exist_ok=True)
+    return sorted(name for name in os.listdir(folder) if os.path.isfile(os.path.join(folder, name)))
+
+# One upload or removal at a time. A double click sends the same file twice at once; the second
+# one then found "nothing new" and deleted the file the first one had just added.
+uploads_lock = threading.Lock()
+
+@app.before_request
+def refuse_other_websites():
+    """A page on another website could send a form to this app (an upload, a removal) behind your
+    back. Browsers say where a request comes from; tools like curl send nothing and still work."""
+    if request.method == 'POST' and request.headers.get('Sec-Fetch-Site') == 'cross-site':
+        return jsonify({'error': 'Requests from other websites are not allowed'}), 403
+
 def allowed_file(filename):
     return '.' in filename and filename.rsplit('.', 1)[1].lower() in app.config['ALLOWED_EXTENSIONS']
 
 @app.route('/')
 def index():
     # Documents uploaded through the app (kept in app/data/uploads)
-    uploaded_count = len(os.listdir(app.config['UPLOAD_FOLDER']))
+    uploaded_count = 0 if DEMO_MODE else len(list_uploads())
     return render_template('index.html', uploaded_count=uploaded_count)
 
+def add_upload(file):
+    """Store and index one uploaded file, and flash a message about what happened to it"""
+    if not allowed_file(file.filename):
+        flash(f'Skipped {file.filename}: only PDF, Markdown, TXT and HTML files are supported', 'warning')
+        return
+    
+    filename = safe_filename(file.filename)
+    content = file.read()
+    # Stored files are named after their content, so the same content is kept once,
+    # whatever it is called
+    content_id = hashlib.sha256(content).hexdigest()[:12]
+    counts = retriever.uploaded_chunk_counts()
+    same = [name for name in [*counts, *stored_uploads()] if name.startswith(content_id + '_')]
+    if same and counts.get(same[0]):
+        if same[0] not in stored_uploads():     # it was deleted by hand: put it back
+            with open(os.path.join(app.config['UPLOAD_FOLDER'], same[0]), 'wb') as f:
+                f.write(content)
+        flash(f'{filename} is already uploaded (as {ingestor.upload_display_name(same[0])}), '
+              'nothing new was added', 'info')
+        return
+    
+    stored_name = same[0] if same else f"{content_id}_{filename}"
+    filepath = os.path.join(app.config['UPLOAD_FOLDER'], stored_name)
+    try:
+        with open(filepath, 'wb') as f:
+            f.write(content)
+        added = index_file(stored_name)
+    except Exception as e:
+        app.logger.exception(f"Upload of {filename} failed")
+        flash(f'Could not add {filename}: {e}', 'error')
+        retriever.remove_uploaded_file(stored_name)     # if it was partly added
+        added = 0
+    else:
+        if added:
+            flash(f'Added {filename} ({added} new chunk{"s" if added != 1 else ""})', 'success')
+        elif added is None:
+            flash(f'No text found in {filename} (it is empty, or a scanned PDF without a text layer)', 'warning')
+        else:
+            flash(f'Everything in {filename} is already in the index, nothing new was added', 'info')
+    if not added and os.path.exists(filepath):
+        os.remove(filepath)     # don't keep a file that isn't searchable
+
 def list_uploads():
-    """Uploaded documents on this machine, newest first, with their chunk counts"""
+    """Uploaded documents on this machine, newest first, with their chunk counts. A file that was
+    deleted by hand but is still in the search index is listed too, so that it can be removed."""
     folder = app.config['UPLOAD_FOLDER']
     chunk_counts = retriever.uploaded_chunk_counts()
     uploads = []
-    for stored_name in os.listdir(folder):
+    files = stored_uploads()
+    for stored_name in files + [name for name in chunk_counts if name not in files]:
         path = os.path.join(folder, stored_name)
-        modified = os.path.getmtime(path)
+        exists = stored_name in files
+        modified = os.path.getmtime(path) if exists else 0
         uploads.append({
             'stored_name': stored_name,
             'name': ingestor.upload_display_name(stored_name),
             'type': os.path.splitext(stored_name)[1].lstrip('.').upper(),
-            'size_kb': os.path.getsize(path) / 1024,
+            'size_kb': os.path.getsize(path) / 1024 if exists else 0,
             'modified': modified,
-            'uploaded': datetime.fromtimestamp(modified).strftime('%d %b %Y, %H:%M'),
+            'uploaded': datetime.fromtimestamp(modified).strftime('%d %b %Y, %H:%M') if exists else 'file deleted, still searched',
             'chunks': chunk_counts.get(stored_name, 0),
         })
     return sorted(uploads, key=lambda u: u['modified'], reverse=True)  # by time, not by the date text
@@ -125,41 +188,9 @@ def upload():
             return redirect(url_for('upload'))
         
         # One message per file, so the user can see exactly what happened to each
-        for file in files:
-            if not allowed_file(file.filename):
-                flash(f'Skipped {file.filename}: only PDF, Markdown, TXT and HTML files are supported', 'warning')
-                continue
-            
-            filename = safe_filename(file.filename)
-            content = file.read()
-            # Stored files are named after their content, so the same content is kept once,
-            # whatever it is called
-            content_id = hashlib.sha256(content).hexdigest()[:12]
-            same = [name for name in os.listdir(app.config['UPLOAD_FOLDER']) if name.startswith(content_id + '_')]
-            if same and retriever.uploaded_chunk_counts().get(same[0]):
-                flash(f'{filename} is already uploaded (as {ingestor.upload_display_name(same[0])}), '
-                      'nothing new was added', 'info')
-                continue
-            
-            stored_name = same[0] if same else f"{content_id}_{filename}"
-            filepath = os.path.join(app.config['UPLOAD_FOLDER'], stored_name)
-            try:
-                with open(filepath, 'wb') as f:
-                    f.write(content)
-                added = index_file(stored_name)
-            except Exception as e:
-                app.logger.exception(f"Upload of {filename} failed")
-                flash(f'Could not add {filename}: {e}', 'error')
-                added = 0
-            else:
-                if added:
-                    flash(f'Added {filename} ({added} new chunk{"s" if added != 1 else ""})', 'success')
-                elif added is None:
-                    flash(f'No text found in {filename} (it is empty, or a scanned PDF without a text layer)', 'warning')
-                else:
-                    flash(f'Everything in {filename} is already in the index, nothing new was added', 'info')
-            if not added and os.path.exists(filepath):
-                os.remove(filepath)     # don't keep a file that isn't searchable
+        with uploads_lock:
+            for file in files:
+                add_upload(file)
         
         # On to the question page; the per-file messages are shown there too
         return redirect(url_for('index'))
@@ -173,27 +204,33 @@ def delete_upload(stored_name):
         flash('Uploads are turned off in the online demo', 'warning')
         return redirect(url_for('upload'))
     
-    # Only names of files that really are in the uploads folder (no paths like ../)
-    if stored_name not in os.listdir(app.config['UPLOAD_FOLDER']):
+    with uploads_lock:
+        remove_upload(stored_name)
+    return redirect(url_for('upload'))
+
+def remove_upload(stored_name):
+    # Only names of real uploads (no paths like ../)
+    if stored_name not in [u['stored_name'] for u in list_uploads()]:
         flash('That document was not found', 'error')
-        return redirect(url_for('upload'))
+        return
     
     name = ingestor.upload_display_name(stored_name)
     try:    # the file first: if Windows has it locked, nothing has been changed yet
         os.remove(os.path.join(app.config['UPLOAD_FOLDER'], stored_name))
+    except FileNotFoundError:
+        pass                        # already deleted by hand: take it out of the index
     except OSError as e:
         flash(f'Could not remove {name}: {e.strerror}. Is it open in another program?', 'error')
-        return redirect(url_for('upload'))
+        return
     removed = retriever.remove_uploaded_file(stored_name)
     # A passage that two uploads share is indexed once, under the first one. If that one was
     # just removed, the passage must come back for the other (only missing chunks are added).
-    for other in os.listdir(app.config['UPLOAD_FOLDER']):
+    for other in stored_uploads():
         try:
             index_file(other)
         except Exception:
             app.logger.exception(f"Could not check {other} after removing {stored_name}")
     flash(f'Removed {name} ({removed} chunk{"s" if removed != 1 else ""} taken out of the index)', 'success')
-    return redirect(url_for('upload'))
 
 @app.route('/query', methods=['POST'])
 def query():
@@ -264,7 +301,10 @@ def evaluate():
     summary = None
     if os.path.exists(summary_path):
         with open(summary_path, encoding='utf-8') as f:
-            summary = json.load(f)
+            try:
+                summary = json.load(f)
+            except ValueError:      # cut off while it was being written: the page says to run it again
+                app.logger.exception(f"{summary_path} is damaged")
     return render_template('evaluation.html', summary=summary)
 
 @app.route('/api/query', methods=['POST'])

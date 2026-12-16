@@ -23,23 +23,39 @@ _EDGE_L = r'(?<![\d.\-/])'          # not part of a date like 05-07-2026
 _EDGE_R = r'(?![\d\-/]|\.\d)'
 
 # "Adult: 250-450", "20 - 110", "0.35 to 4.94"
-BETWEEN = re.compile(_EDGE_L + rf'(?P<lo>{NUM})\s*(?:-|–|to)\s*(?P<hi>{NUM})' + _EDGE_R, re.I)
+BETWEEN = re.compile(_EDGE_L + rf'(?P<lo>{NUM})\s*(?:-|–|—|‑|to)\s*(?P<hi>{NUM})' + _EDGE_R, re.I)
 # "< 100", "<= 100", "up to 40", "less than 5"
 UPPER = re.compile(rf'(?P<op><=|≤|<|up\s*to|upto|less\s+than)\s*(?P<hi>{NUM})' + _EDGE_R, re.I)
 # "> 40", ">= 40", "more than 40"
 LOWER = re.compile(rf'(?P<op>>=|≥|>|more\s+than|greater\s+than)\s*(?P<lo>{NUM})' + _EDGE_R, re.I)
-# label in front of a range: "Adult:", "Deficiency :"
-LABEL = re.compile(r'([A-Za-z]{2,25})\s*:\s*$')
+# label in front of a range: "Adult:", "Deficiency :". The words that change its meaning belong
+# to it: reading "Non-Diabetic:" as "Diabetic:" called a healthy HbA1c diabetic (Dec 16)
+LABEL = re.compile(r"(?<![A-Za-z])((?:(?:non|not|no|pre|very|near|above|below|at|low|high|higher|lower|increased|decreased|"
+                   r"borderline|mildly|moderately|severely|slightly|mild|moderate|severe|normal|reference|biological|ref)"
+                   r"[\s./-]+)*[A-Za-z]{2,25})\s*:\s*$", re.I)
 
 FLAGS = {'h', 'l', 'high', 'low', '*', '↑', '↓'}
-POPULATION_LABELS = {'adult', 'adults', 'male', 'males', 'female', 'females', 'men', 'women',
-                     'child', 'children', 'infant', 'infants', 'newborn', 'normal'}
-NORMAL_BANDS = {'normal', 'sufficiency', 'sufficient', 'desirable', 'optimal', 'negative'}
+# Labels are compared as letters only: "Non-Diabetic" = "non diabetic" = "nondiabetic"
+NORMAL_BANDS = {'normal', 'sufficiency', 'sufficient', 'desirable', 'optimal', 'negative', 'acceptable',
+                'nondiabetic', 'notdiabetic', 'nodiabetes', 'nonreactive', 'nondeficient', 'lowrisk', 'norisk'}
+# Words for the other grades of a graded result. Every other label says whom or what the range is
+# for (Male, Fasting, Luteal), so it never becomes a verdict.
+OTHER_BANDS = re.compile(r'deficien|insufficien|toxic|borderline|high|low|elevated|abnormal|positive|equivocal|'
+                         r'diabet|risk|mild|moderate|severe|excess|optimal|reactive|increased|decreased')
+# Labels that only announce the one range that counts
+PLAIN_LABELS = {'range', 'ref', 'reference', 'interval', 'limit', 'limits', 'value', 'values', 'referencerange',
+                'normalrange', 'refrange', 'referenceinterval', 'biologicalrefinterval', 'biologicalreferenceinterval',
+                'normalvalue', 'normalvalues', 'referencevalue', 'referencevalues', 'fasting', 'adult', 'adults',
+                'male', 'males', 'female', 'females', 'men', 'women', 'child', 'children', 'infant', 'infants', 'newborn'}
 
 # Tests with a number in their name, printed with a space: "CA 125", "Vitamin B 12", "T 4"
 NAME_NUMBER = re.compile(r'\b(?:B (?:1|2|3|5|6|7|9|12)|[TC] [34]|CA (?:125|15|19|27|72)|CD (?:3|4|8|19|20))$')
 # What can stand between two results of the same row: a unit or a flag, but not a word
-UNIT = re.compile(r'\S*[%/]\S*|fl|pg|g|mg|ng|iu|sec|seconds|mm|cumm|ratio', re.I)
+UNIT = re.compile(r'\S*[%/^]\S*|fl|pg|g|gm|gms|mg|ng|[uµμ]g|mcg|kg|[muµμ]?iu|u|[mnpuµμ]?mol|meq|ml|dl|l|s|secs?|seconds?|'
+                  r'mins?|minutes?|mm|cm|mmhg|cumm|cmm|ratio|index|inr|units?|cells|copies|score|au|mosm|'
+                  r'thousands?|lakhs?|millions?', re.I)
+# "10.8g/dL", "5.6%": a unit printed against its number
+GLUED_UNIT = re.compile(r'(?<!\S)(\d+(?:[.,]\d+)*)(%|[A-Za-zµμ]{1,5}/[A-Za-z]\S*|(?:mg|ng|pg|fL|mmol)(?!\S))')
 
 MAX_LINE_CHARS = 130   # longer lines are sentences, not table rows
 MAX_NAME_WORDS = 8
@@ -48,9 +64,39 @@ SENTENCE_WORDS = {'which', 'should', 'be', 'is', 'are', 'was', 'were', 'if', 'th
                   'when', 'may', 'can', 'will', 'this', 'that', 'than', 'it', 'as', 'by', 'of', 'with'}
 
 
+def _plain_numbers(line: str) -> str:
+    """Commas in numbers: "1,50,000" -> 150000, but "10,8" -> 10.8 (decimal comma, used in much
+    of Europe). "1,234" can be either: it is a decimal if another number in the row can only be one."""
+    commas = re.compile(r'(?<![\d.,])\d+(?:,\d+)+(?:\.\d+)?(?![\d,])(?!\s*-?\s*\(?(?:OH|di)\b|-?dihydroxy)', re.I)
+    def thousands(number):
+        return re.fullmatch(r'[1-9]\d{0,2}(?:,\d{2,3})*,\d{3}(?:\.\d+)?', number) is not None
+    decimal = any(not thousands(m.group()) for m in commas.finditer(line))
+    def plain(m):
+        number = m.group()
+        if number.count(',') == 1 and '.' not in number and (decimal or not thousands(number)):
+            return number.replace(',', '.')
+        return number.replace(',', '')
+    return commas.sub(plain, line)
+
+
+def _key(label: str) -> str:
+    return re.sub(r'[^a-z]', '', label.lower())
+
+
+def is_normal_band(label: str) -> bool:
+    return _key(label) in NORMAL_BANDS
+
+
+def is_grade(label: str) -> bool:
+    """The label is a grade of the result (Deficiency, Non-Diabetic), not a group of people
+    or a situation (Male, Luteal)."""
+    return is_normal_band(label) or OTHER_BANDS.search(_key(label)) is not None
+
+
 def _clean(line: str) -> str:
     line = line.replace('|', ' ').replace('\t', ' ')
-    line = re.sub(r'(?<=\d),(?=\d)', '', line)     # 1,50,000 -> 150000
+    line = GLUED_UNIT.sub(r'\1 \2', line)
+    line = _plain_numbers(line)
     return re.sub(r' +', ' ', line).strip()
 
 
@@ -61,6 +107,8 @@ def _ranges(line: str) -> List[dict]:
         for m in pattern.finditer(line):
             if any(m.start() < r['end'] and r['start'] < m.end() for r in found):
                 continue
+            if kind == 'between' and float(m.group('lo')) > float(m.group('hi')):
+                continue                                    # "15.0 - 12.0" is not a range
             label_match = LABEL.search(line[:m.start()])
             found.append({
                 'kind': kind, 'start': m.start(), 'end': m.end(),
@@ -134,6 +182,13 @@ def parse_row(line: str) -> Optional[dict]:
         return None
     result = results[-1]
 
+    # Between the result and its range stand units, flags or nothing. Other words mean a sentence:
+    # "Take 2 tablets 3 - 4 times", "Sample 12 - 15 Dec 2026"
+    between = (line[result.end():first_range['label_start']] if before
+               else line[max(r['end'] for r in ranges if r['end'] <= results[0].start()):results[0].start()]).split()
+    if any(t.lower() not in FLAGS for t in between) and not any(UNIT.fullmatch(t) for t in between):
+        return None
+
     name = line[:results[0].start()].strip() if before else line[:first_range['label_start']].strip()
     name = name.rstrip(':').strip()
     if not re.search(r'[A-Za-z]', name) or len(name.split()) > MAX_NAME_WORDS:
@@ -143,7 +198,7 @@ def parse_row(line: str) -> Optional[dict]:
 
     # unit and the lab's own flag come right after the result
     unit, lab_flag = '', ''
-    rest = line[result.end():].split()
+    rest = line[result.end():first_range['label_start'] if before else None].split()   # not the "Low" of "Low risk:"
     for token in rest[:2]:
         if token.lower() in FLAGS and not lab_flag:
             lab_flag = token
@@ -165,7 +220,7 @@ def parse_row(line: str) -> Optional[dict]:
 def _band(line: str) -> Optional[dict]:
     """A graded band on its own (or trailing) line: 'Insufficiency : 10 - 30'."""
     for r in _ranges(_clean(line)):
-        if r['label'] and r['label'].lower() not in POPULATION_LABELS:
+        if r['label'] and is_grade(r['label']):
             return r
     return None
 
@@ -173,18 +228,23 @@ def _band(line: str) -> Optional[dict]:
 def judge(row: dict, extra_bands: List[dict]) -> Tuple[str, str]:
     """(status, reference text) for a parsed row."""
     ranges = row['ranges']
-    labels = {r['label'].lower() for r in ranges if r['label']}
+    bands = ranges + extra_bands
 
     # graded bands (Deficiency / Insufficiency / Sufficiency ...)
-    if labels and not labels & POPULATION_LABELS:
-        bands = ranges + extra_bands
+    if len(bands) > 1 and all(b['label'] and is_grade(b['label']) for b in bands):
         for b in bands:
             if _inside(row['value'], b):
-                return b['label'].upper(), b['text'] if b['label'] in b['text'] else f"{b['label']}: {b['text']}"
+                return b['label'].upper(), b['text']
         return 'CHECK', ' / '.join(b['text'] for b in bands)
 
     if len(ranges) == 1:
-        return _status(row['value'], ranges[0]), ranges[0]['text']
+        only = ranges[0]
+        if not only['label'] or is_normal_band(only['label']) or _key(only['label']) in PLAIN_LABELS:
+            return _status(row['value'], only), only['text']
+        if is_grade(only['label']) and _inside(row['value'], only):
+            return only['label'].upper(), only['text']
+        # only "Deficiency: < 10" or "Luteal: 1.8 - 23.9" is given: no range to compare with
+        return 'CHECK', only['text']
     adult = [r for r in ranges if r['label'].lower() in ('adult', 'adults')]
     if adult:
         return _status(row['value'], adult[0]), adult[0]['text']
@@ -219,7 +279,7 @@ def annotate_text(text: str) -> Tuple[str, List[dict]]:
             continue
         # graded results list their other bands on the next lines
         extra, j = [], i + 1
-        has_band_label = any(r['label'] and r['label'].lower() not in POPULATION_LABELS for r in row['ranges'])
+        has_band_label = any(r['label'] and is_grade(r['label']) for r in row['ranges'])
         while has_band_label and j < len(lines) and j <= i + 6 and parse_row(lines[j]) is None:
             band = _band(lines[j])
             if band is None:
@@ -249,8 +309,8 @@ def summary(results: List[dict], source_name: str) -> Optional[str]:
     banded = [r for r in unique if r['status'] not in ('LOW', 'HIGH', 'IN RANGE', 'CHECK', 'VALUES')]
     # a band that isn't the normal one (vitamin D "Insufficiency") is outside the normal range too
     outside = [r for r in unique if r['status'] in ('LOW', 'HIGH')] + \
-              [r for r in banded if r['status'].lower() not in NORMAL_BANDS]
-    graded = [r for r in banded if r['status'].lower() in NORMAL_BANDS]
+              [r for r in banded if not is_normal_band(r['status'])]
+    graded = [r for r in banded if is_normal_band(r['status'])]
     normal = [r for r in unique if r['status'] == 'IN RANGE']
     unclear = [r for r in unique if r['status'] == 'CHECK']
     several = [r for r in unique if r['status'] == 'VALUES']
