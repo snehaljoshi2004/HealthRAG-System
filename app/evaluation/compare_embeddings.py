@@ -15,7 +15,8 @@ For each model it:
 Run (needs internet the first time, to download each model; no LLM needed):
     python -m app.evaluation.compare_embeddings
     python -m app.evaluation.compare_embeddings --only bge-small "bge-small + instruction"
-Results: a table, and app/evaluation/results/embedding_comparison.json.
+Results: a table, and app/evaluation/results/embedding_comparison.json
+(only with all questions and k = 5; a quick check with --limit or --k is not saved).
 """
 import argparse
 import gc
@@ -27,7 +28,7 @@ import tempfile
 import time
 from datetime import datetime
 
-from app.evaluation.benchmark import OUT_DIR, load_questions, run
+from app.evaluation.benchmark import OUT_DIR, STANDARD_K, is_full_run, load_questions, positive, run
 from app.paths import RAW_DIR
 from app.retrieval.retriever import BGE_INSTRUCTION, LEGACY_EMBEDDING_MODEL
 
@@ -72,7 +73,6 @@ def evaluate(label, model_name, instruction, questions, k, work):
     index_seconds = time.perf_counter() - start
 
     retriever = HybridRetriever(persist_directory=os.path.join(folder, "chroma_db"),
-                                bm25_index_path=os.path.join(folder, "bm25_index.pkl"),
                                 embedding_model=model_name, embeddings=embeddings, use_reranker=True)
     summary, _ = run(retriever, questions, k)
 
@@ -87,13 +87,13 @@ def evaluate(label, model_name, instruction, questions, k, work):
 
 def print_results(results, k):
     ok = [r for r in results if "error" not in r]
-    print(f"\nRetrieval benchmark, {k} results per question (Hit@1 / Hit@5 / MRR@5)\n")
+    print(f"\nRetrieval benchmark, {k} results per question (Hit@1 / Hit@{k} / MRR@{k})\n")
     print(f"| {'Model':36} | Size | {'Vector only':18} | {'Hybrid (the app)':18} | {'Hybrid + rerank':18} |")
     print(f"|{'-' * 38}|------|{'-' * 20}|{'-' * 20}|{'-' * 20}|")
     for r in ok:
         modes = r["modes"]
         def cell(m):
-            return f"{m['hit_at_1']:.0%} / {m['hit_at_5']:.0%} / {m['mrr_at_5']:.2f}"
+            return f"{m['hit_at_1']:.0%} / {m[f'hit_at_{k}']:.0%} / {m[f'mrr_at_{k}']:.2f}"
         print(f"| {r['label'][:36]:36} | {r['params_millions']:>3.0f}M "
               f"| {cell(modes['Vector only']):18} | {cell(modes['Hybrid (RRF, no rerank)']):18} "
               f"| {cell(modes['Hybrid + rerank']):18} |")
@@ -108,9 +108,12 @@ def main():
     parser = argparse.ArgumentParser(description="Compare embedding models on the retrieval benchmark")
     parser.add_argument("--only", nargs="+", default=None,
                         help="labels or model names to test, e.g. --only bge-small \"bge-small + instruction\"")
-    parser.add_argument("--k", type=int, default=5)
-    parser.add_argument("--limit", type=int, default=None, help="only the first N questions")
+    parser.add_argument("--k", type=positive, default=STANDARD_K)
+    parser.add_argument("--limit", type=positive, default=None, help="only the first N questions (not saved)")
     args = parser.parse_args()
+    unknown = [name for name in args.only or [] if not any(name in c[:2] for c in CANDIDATES)]
+    if unknown:
+        parser.error(f"unknown model: {', '.join(unknown)}. Choose from: {', '.join(c[0] for c in CANDIDATES)}")
     logging.disable(logging.INFO)
 
     questions, skipped = load_questions(args.limit)
@@ -134,7 +137,14 @@ def main():
         shutil.rmtree(work, ignore_errors=True)   # Windows may keep a file open; that's fine
 
     print_results(results, args.k)
-    out = save_results(results, args.k, len(questions))
+    if not is_full_run(args):
+        print(f"\nQuick check, not saved: only a run on all questions with k = {STANDARD_K} is saved")
+        return
+    measured = [r for r in results if "error" not in r]     # a failed run must not replace a good result
+    if not measured:
+        print("\nNothing was measured, so the saved results were not changed")
+        return
+    out = save_results(measured, args.k, len(questions))
     print(f"\nSaved {out} (results of earlier runs for other models are kept)")
 
 

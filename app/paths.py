@@ -8,7 +8,6 @@ APP_DIR = Path(__file__).resolve().parent
 
 ENV_FILE = APP_DIR / ".env"                       # settings (see Settings in the README)
 CHROMA_DIR = APP_DIR / "chroma_db"                # vector index, built by app.ingestion.ingestion
-BM25_PATH = APP_DIR / "bm25_index.pkl"            # keyword index, built on the first run
 
 DATA_DIR = APP_DIR / "data"
 RAW_DIR = DATA_DIR / "raw"                        # the built-in documents

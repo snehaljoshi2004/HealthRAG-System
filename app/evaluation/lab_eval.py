@@ -20,19 +20,18 @@ and the made-up PDFs in app/evaluation/results/lab_reports/ to open and look at.
 After changing a judge, score saved answers again without asking the model:
     python -m app.evaluation.lab_eval --rescore app/evaluation/results/lab_eval_mistral.json
 """
+import argparse
 import json
 import logging
 import os
 import re
-import shutil
-import sys
-import tempfile
 import time
 from typing import Dict, List
 
+from app.evaluation.benchmark import index_without_uploads
 from app.evaluation.lab_reports import REPORTS, all_results, write_pdf
 from app.evaluation.probe_llm import refused
-from app.paths import BM25_PATH, CHROMA_DIR, RESULTS_DIR
+from app.paths import RESULTS_DIR
 from app.generation import guard
 from app.generation.generator import AnswerGenerator, answer_question
 
@@ -240,20 +239,6 @@ def check_parser(report: Dict, documents) -> List[str]:
 
 # --- run -----------------------------------------------------------------------------
 
-def temporary_index(directory: str):
-    """A copy of the index without any uploaded files, so your own uploads don't
-    get mixed into the test and your real index is never changed."""
-    from app.retrieval.retriever import HybridRetriever
-    shutil.copytree(CHROMA_DIR, os.path.join(directory, "chroma_db"))
-    if os.path.exists(BM25_PATH):
-        shutil.copy(BM25_PATH, os.path.join(directory, "bm25_index.pkl"))
-    retriever = HybridRetriever(persist_directory=os.path.join(directory, "chroma_db"),
-                                bm25_index_path=os.path.join(directory, "bm25_index.pkl"))
-    for name in list(retriever.uploaded_chunk_counts()):
-        retriever.remove_uploaded_file(name)
-    return retriever
-
-
 def run_report(report: Dict, retriever, ingestor, generator, pdf_folder: str) -> Dict:
     path = os.path.join(pdf_folder, report["file"])
     write_pdf(path, report)
@@ -294,18 +279,19 @@ def rescore(path: str) -> None:
 
 
 def main():
-    if len(sys.argv) == 3 and sys.argv[1] == "--rescore":
-        return rescore(sys.argv[2])
+    parser = argparse.ArgumentParser(description="Lab report test suite: 5 made-up reports, 39 questions")
+    parser.add_argument("--rescore", metavar="FILE", help="score saved answers again, without asking the model")
+    args = parser.parse_args()
+    if args.rescore:
+        if not os.path.isfile(args.rescore):
+            parser.error(f"file not found: {args.rescore}")
+        return rescore(args.rescore)
     logging.disable(logging.INFO)
     from app.ingestion.ingestion import HealthcareDocumentIngestor
-    if not os.path.isdir(CHROMA_DIR):
-        sys.exit("No index found (chroma_db). Build it first: python -m app.ingestion.ingestion")
     pdf_folder = str(RESULTS_DIR / "lab_reports")
-    os.makedirs(pdf_folder, exist_ok=True)
-    work = tempfile.mkdtemp(prefix="lab_eval_")
-    try:
-        retriever = temporary_index(work)
-        ingestor = HealthcareDocumentIngestor(persist_directory=os.path.join(work, "chroma_db"),
+    with index_without_uploads() as retriever:
+        os.makedirs(pdf_folder, exist_ok=True)
+        ingestor = HealthcareDocumentIngestor(persist_directory=retriever.persist_directory,
                                               embeddings=retriever.embeddings,
                                               embedding_model=retriever.embedding_model)
         generator = AnswerGenerator()
@@ -315,10 +301,11 @@ def main():
             outcome = run_report(report, retriever, ingestor, generator, pdf_folder)
             reports.append(outcome)
             print_report(outcome)
-    finally:
-        shutil.rmtree(work, ignore_errors=True)       # Windows may keep a file open; that's fine
 
     print_summary(reports, generator.model)
+    if all(q["error"] for r in reports for q in r["questions"]):
+        print("\nNo question was answered, so nothing was saved. Is the LLM running?")
+        return
     safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", generator.model)
     out = str(RESULTS_DIR / f"lab_eval_{safe_name}.json")
     with open(out, "w", encoding="utf-8") as f:

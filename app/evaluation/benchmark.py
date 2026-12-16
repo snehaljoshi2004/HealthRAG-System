@@ -2,14 +2,16 @@
 
 Run from the project root:
     python -m app.evaluation.benchmark            # all answerable questions, k = 5
-    python -m app.evaluation.benchmark --limit 10 # quick check on 10 questions
+    python -m app.evaluation.benchmark --limit 10 # quick check on 10 questions, not saved
 
 It asks every answerable question in the evaluation set four ways
 (vector only, BM25 only, hybrid search merged with RRF, and hybrid search +
 cross-encoder rerank) and reports how often the correct passage comes back.
 The app uses hybrid search without the reranker unless USE_RERANKER=1.
 
-Writes:
+Your uploads are left out, so the result doesn't depend on who runs it.
+
+Writes (only for a full run: all questions, k = 5):
     app/evaluation/results/benchmark_summary.json   (committed, quoted in the README)
     app/evaluation/results/benchmark_details.csv    (per-question results, not committed)
 """
@@ -17,15 +19,50 @@ import argparse
 import csv
 import json
 import re
+import shutil
+import sys
+import tempfile
 import time
+from contextlib import contextmanager
 from datetime import datetime
 
 import numpy as np
 
-from app.paths import EVAL_DATA_DIR, RAW_DIR, RESULTS_DIR
+from app.paths import CHROMA_DIR, EVAL_DATA_DIR, RAW_DIR, RESULTS_DIR
 
 EVAL_PATH = EVAL_DATA_DIR / "rag_dataset_clean.json"
 OUT_DIR = RESULTS_DIR
+STANDARD_K = 5      # the published results (README, Evaluate page) are for the top 5
+
+
+def positive(value: str) -> int:
+    """A whole number of at least 1, for command-line options."""
+    if not value.isdecimal() or int(value) < 1:
+        raise argparse.ArgumentTypeError(f"must be a whole number of at least 1, not {value!r}")
+    return int(value)
+
+
+def is_full_run(args) -> bool:
+    """Only a full run may replace the published results, not a quick check on a few questions."""
+    return args.limit is None and args.k == STANDARD_K
+
+
+@contextmanager
+def index_without_uploads():
+    """A retriever on a temporary copy of the index, without any uploaded files: your own
+    uploads don't change the results, and your real index is never changed."""
+    from app.retrieval.retriever import HybridRetriever     # here, because it loads slowly
+    if not CHROMA_DIR.is_dir():
+        sys.exit("No index found (chroma_db). Build it first: python -m app.ingestion.ingestion")
+    work = tempfile.mkdtemp(prefix="healthrag_eval_")
+    try:
+        shutil.copytree(CHROMA_DIR, f"{work}/chroma_db")
+        retriever = HybridRetriever(persist_directory=f"{work}/chroma_db")
+        for name in list(retriever.uploaded_chunk_counts()):
+            retriever.remove_uploaded_file(name)
+        yield retriever
+    finally:
+        shutil.rmtree(work, ignore_errors=True)     # Windows may keep a file open; that's fine
 
 
 # ---------- Matching: did we retrieve the correct passage? ----------
@@ -164,21 +201,24 @@ def print_table(summary, k, app=None):
 
 def main():
     parser = argparse.ArgumentParser(description="Benchmark HealthRAG retrieval")
-    parser.add_argument("--k", type=int, default=5, help="results per question")
-    parser.add_argument("--limit", type=int, default=None, help="only the first N questions")
+    parser.add_argument("--k", type=positive, default=STANDARD_K, help="results per question")
+    parser.add_argument("--limit", type=positive, default=None, help="only the first N questions (not saved)")
     args = parser.parse_args()
 
     questions, skipped = load_questions(args.limit)
     print(f"Answerable questions: {len(questions)} (skipped {skipped} whose passage is not in app/data/raw)")
 
-    # Imported here so the matching helpers above can be used without loading models.
-    from app.retrieval.retriever import HybridRetriever
-    retriever = HybridRetriever()
+    if not questions:
+        sys.exit(f"Nothing to measure: no question's passage was found in {RAW_DIR}")
 
-    summary, rows = run(retriever, questions, args.k)
+    with index_without_uploads() as retriever:
+        summary, rows = run(retriever, questions, args.k)
     print(f"Embedding model: {retriever.embedding_model}")
     print_table(summary, args.k, app=app_mode(retriever.use_reranker))
 
+    if not is_full_run(args):
+        print(f"\nQuick check, not saved: only a run on all questions with k = {STANDARD_K} replaces the published results")
+        return
     OUT_DIR.mkdir(exist_ok=True)
     result = {
         "date": datetime.now().strftime("%Y-%m-%d"),

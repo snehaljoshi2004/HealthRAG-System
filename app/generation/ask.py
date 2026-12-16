@@ -13,8 +13,10 @@ from app.retrieval.retriever import HybridRetriever
 def main():
     parser = argparse.ArgumentParser(description="Ask HealthRAG a medical question")
     parser.add_argument("question", help="the question, in quotes")
-    parser.add_argument("--k", type=int, default=5, help="passages to retrieve (default 5)")
+    parser.add_argument("--k", type=int, default=5, choices=range(1, 11), metavar="1-10", help="passages to retrieve (default 5)")
     args = parser.parse_args()
+    if not args.question.strip():
+        parser.error("the question is empty")
 
     logging.disable(logging.INFO)  # keep the output readable
     retriever = HybridRetriever()

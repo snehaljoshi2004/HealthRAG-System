@@ -9,8 +9,8 @@ from datetime import datetime
 import hashlib
 import json
 import os
+import re
 import secrets
-from werkzeug.utils import secure_filename
 
 # Templates and static files sit next to this file, in app/web/templates and app/web/static
 app = Flask(__name__)
@@ -49,9 +49,35 @@ def parse_k(value, default=5):
     isn't a number, and keep it between 1 and MAX_K."""
     try:
         k = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
     return max(1, min(k, MAX_K))
+
+def clean_question(value):
+    """The question as text, at most MAX_QUESTION_LENGTH characters; '' if it isn't text.
+    Broken characters (half of an emoji) are dropped: the tokenizer can't read them."""
+    if not isinstance(value, str):
+        return ''
+    return value.encode('utf-8', 'ignore').decode('utf-8').strip()[:MAX_QUESTION_LENGTH]
+
+def safe_filename(filename):
+    """The file name without folders or characters Windows forbids, and not too long to store.
+    Letters of every language are kept (werkzeug's secure_filename drops them, which turned
+    a Hindi name like "रिपोर्ट.pdf" into "pdf", a file without a type)."""
+    stem, extension = re.split(r'[\\/]', filename)[-1].rsplit('.', 1)
+    stem = re.sub(r'[\x00-\x1f<>:"|?*]', '_', stem)
+    stem = stem.encode('utf-8', 'ignore')[:120].decode('utf-8', 'ignore').strip(' .')
+    return f"{stem or 'document'}.{extension.lower()}"
+
+def index_file(stored_name):
+    """Add one stored upload to the search index. Returns how many chunks were new,
+    or None if the file has no text."""
+    documents = ingestor.load_file(os.path.join(app.config['UPLOAD_FOLDER'], stored_name),
+                                   display_name=ingestor.upload_display_name(stored_name), uploaded=True)
+    if not documents:
+        return None
+    # Goes to ChromaDB and rebuilds BM25, so both searches find the new chunks
+    return retriever.add_documents(ingestor.chunk_documents(documents))
 
 def allowed_file(filename):
     return '.' in filename and filename.rsplit('.', 1)[1].lower() in app.config['ALLOWED_EXTENSIONS']
@@ -104,36 +130,36 @@ def upload():
                 flash(f'Skipped {file.filename}: only PDF, Markdown, TXT and HTML files are supported', 'warning')
                 continue
             
-            filename = secure_filename(file.filename)
+            filename = safe_filename(file.filename)
             content = file.read()
-            # Name the stored file after its content, so the same file uploaded twice is kept once
-            stored_name = f"{hashlib.sha256(content).hexdigest()[:12]}_{filename}"
-            filepath = os.path.join(app.config['UPLOAD_FOLDER'], stored_name)
-            with open(filepath, 'wb') as f:
-                f.write(content)
-            
-            try:
-                documents = ingestor.load_file(filepath, display_name=filename, uploaded=True)
-                if not documents:
-                    os.remove(filepath)
-                    flash(f'No text found in {filename} (it is empty, or a scanned PDF without a text layer)', 'warning')
-                    continue
-                
-                # Add to ChromaDB and rebuild BM25, so both searches find the new chunks
-                chunks = ingestor.chunk_documents(documents)
-                added = retriever.add_documents(chunks)
-            except Exception as e:
-                # Don't leave a file on disk that isn't searchable
-                app.logger.exception(f"Upload of {filename} failed")
-                if os.path.exists(filepath):
-                    os.remove(filepath)
-                flash(f'Could not add {filename}: {e}', 'error')
+            # Stored files are named after their content, so the same content is kept once,
+            # whatever it is called
+            content_id = hashlib.sha256(content).hexdigest()[:12]
+            same = [name for name in os.listdir(app.config['UPLOAD_FOLDER']) if name.startswith(content_id + '_')]
+            if same and retriever.uploaded_chunk_counts().get(same[0]):
+                flash(f'{filename} is already uploaded (as {ingestor.upload_display_name(same[0])}), '
+                      'nothing new was added', 'info')
                 continue
             
-            if added:
-                flash(f'Added {filename} ({added} new chunk{"s" if added != 1 else ""})', 'success')
+            stored_name = same[0] if same else f"{content_id}_{filename}"
+            filepath = os.path.join(app.config['UPLOAD_FOLDER'], stored_name)
+            try:
+                with open(filepath, 'wb') as f:
+                    f.write(content)
+                added = index_file(stored_name)
+            except Exception as e:
+                app.logger.exception(f"Upload of {filename} failed")
+                flash(f'Could not add {filename}: {e}', 'error')
+                added = 0
             else:
-                flash(f'{filename} is already in the index, nothing new was added', 'info')
+                if added:
+                    flash(f'Added {filename} ({added} new chunk{"s" if added != 1 else ""})', 'success')
+                elif added is None:
+                    flash(f'No text found in {filename} (it is empty, or a scanned PDF without a text layer)', 'warning')
+                else:
+                    flash(f'Everything in {filename} is already in the index, nothing new was added', 'info')
+            if not added and os.path.exists(filepath):
+                os.remove(filepath)     # don't keep a file that isn't searchable
         
         # On to the question page; the per-file messages are shown there too
         return redirect(url_for('index'))
@@ -153,8 +179,19 @@ def delete_upload(stored_name):
         return redirect(url_for('upload'))
     
     name = ingestor.upload_display_name(stored_name)
+    try:    # the file first: if Windows has it locked, nothing has been changed yet
+        os.remove(os.path.join(app.config['UPLOAD_FOLDER'], stored_name))
+    except OSError as e:
+        flash(f'Could not remove {name}: {e.strerror}. Is it open in another program?', 'error')
+        return redirect(url_for('upload'))
     removed = retriever.remove_uploaded_file(stored_name)
-    os.remove(os.path.join(app.config['UPLOAD_FOLDER'], stored_name))
+    # A passage that two uploads share is indexed once, under the first one. If that one was
+    # just removed, the passage must come back for the other (only missing chunks are added).
+    for other in os.listdir(app.config['UPLOAD_FOLDER']):
+        try:
+            index_file(other)
+        except Exception:
+            app.logger.exception(f"Could not check {other} after removing {stored_name}")
     flash(f'Removed {name} ({removed} chunk{"s" if removed != 1 else ""} taken out of the index)', 'success')
     return redirect(url_for('upload'))
 
@@ -164,11 +201,12 @@ def query():
     Refreshing a page made by a POST makes the browser ask "Resubmit the form?";
     refreshing the results page (a GET) doesn't. The question is kept in the session
     cookie, not in the address, so it doesn't end up in the browser history."""
-    question = request.form.get('question', '').strip()[:MAX_QUESTION_LENGTH]
+    question = clean_question(request.form.get('question'))
     if not question:
         flash('Please enter a question', 'error')
         return redirect(url_for('index'))
-    session['last_query'] = {'question': question, 'k': parse_k(request.form.get('k'))}
+    session['last_query'] = {'question': question, 'k': parse_k(request.form.get('k')),
+                             'uploads': request.form.get('include_uploads') == '1'}
     return redirect(url_for('results'))
 
 
@@ -180,7 +218,7 @@ def results():
     question, k = last['question'], parse_k(str(last['k']))
     
     # Retrieve passages, then generate a cited answer from them
-    result = answer_question(retriever, generator, question, k=k)
+    result = answer_question(retriever, generator, question, k=k, include_uploads=last.get('uploads', True))
     
     # Format passages for display
     formatted_results = []
@@ -232,8 +270,9 @@ def evaluate():
 @app.route('/api/query', methods=['POST'])
 def api_query():
     """JSON API endpoint: the answer, the passages it cites, and all retrieved passages"""
-    data = request.get_json(silent=True) or {}
-    question = str(data.get('question', '')).strip()[:MAX_QUESTION_LENGTH]
+    data = request.get_json(silent=True)
+    data = data if isinstance(data, dict) else {}
+    question = clean_question(data.get('question'))
     if not question:
         return jsonify({'error': 'Send JSON with a "question" field'}), 400
     k = parse_k(data.get('k'))
@@ -259,5 +298,5 @@ if __name__ == '__main__':
     app.run(
         debug=settings.flag('FLASK_DEBUG'),
         host=settings.text('HOST', '127.0.0.1'),
-        port=settings.number('PORT', 5000),
+        port=settings.number('PORT', 5000, minimum=1),
     )

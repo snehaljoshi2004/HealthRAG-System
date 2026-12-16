@@ -1,5 +1,18 @@
 """Uploads: reading uploaded files, and listing and removing uploaded documents."""
+import importlib
+import io
+import os
+import sys
+import types
+
+from langchain.text_splitter import RecursiveCharacterTextSplitter
+from pypdf import PdfWriter
+import pytest
+from app import paths
+from app.evaluation.lab_reports import REPORTS, write_pdf
+from app.ingestion import ingestion
 from app.ingestion.ingestion import HealthcareDocumentIngestor
+from app.retrieval import retriever as retriever_module
 from app.retrieval.retriever import HybridRetriever
 
 
@@ -144,3 +157,166 @@ def test_removing_unknown_file_changes_nothing():
     r = make_retriever()
     assert r.remove_uploaded_file("nope.md") == 0
     assert r.rebuilt == 0
+
+
+# ---------- More file kinds people really upload ----------
+
+def test_utf16_text_file(tmp_path):
+    path = tmp_path / "unicode.txt"         # Notepad: Save as > "Unicode"
+    path.write_bytes("Hemoglobin low – see doctor".encode("utf-16"))
+    assert ingestor().load_file(str(path))[0].page_content == "Hemoglobin low – see doctor"
+
+
+def test_html_table_cells_stay_apart():
+    html = "<table><tr><th>Test</th><th>Result</th></tr><tr><td>Hemoglobin</td><td>10.8</td></tr></table>"
+    assert ingestor().html_to_text(html) == "Test Result\nHemoglobin 10.8"
+
+
+def test_html_without_closing_head_tag():       # valid HTML: </head> may be left out
+    assert ingestor().html_to_text("<head><title>T</title><body><p>Visible</p>") == "Visible"
+
+
+def test_html_text_after_the_last_tag_is_kept():
+    assert ingestor().html_to_text("<p>Hello</p>AT&T") == "Hello\nAT&T"
+
+
+@pytest.mark.parametrize("algorithm", ["RC4-128", "AES-128", "AES-256"])
+def test_protected_pdfs(tmp_path, algorithm):
+    plain, protected = str(tmp_path / "plain.pdf"), str(tmp_path / "protected.pdf")
+    write_pdf(plain, REPORTS[0])
+    def protect(password):
+        writer = PdfWriter(clone_from=plain)
+        writer.encrypt(password, "owner", algorithm=algorithm)
+        writer.write(protected)
+    protect("")             # opens without a password, only editing is blocked
+    assert "Hemoglobin" in ingestor().load_file(protected)[0].page_content
+    protect("secret")
+    with pytest.raises(ValueError, match="protected with a password"):
+        ingestor().load_file(protected)
+
+
+# ============================================================================
+# The web app's upload, question and API pages, with a small in-memory index
+# ============================================================================
+
+class FakeRetriever:
+    """Keeps chunks in a list, with the same rules as the real one: each text is stored once."""
+    embeddings = embedding_model = None
+    use_reranker = False
+
+    def __init__(self):
+        self.stored = []
+        self.asked = []
+
+    def add_documents(self, chunks):
+        known = {c.page_content for c in self.stored}
+        new = [c for c in chunks if c.page_content not in known]
+        self.stored += new
+        return len(new)
+
+    def uploaded_chunk_counts(self):
+        names = [os.path.basename(c.metadata["source"]) for c in self.stored]
+        return {name: names.count(name) for name in names}
+
+    def remove_uploaded_file(self, name):
+        before = len(self.stored)
+        self.stored = [c for c in self.stored if os.path.basename(c.metadata["source"]) != name]
+        return before - len(self.stored)
+
+    def retrieve(self, question, k, include_uploads):
+        self.asked.append((question, k, include_uploads))
+        return []
+
+
+@pytest.fixture
+def web(tmp_path, monkeypatch):
+    def simple_ingestor(self, **kwargs):
+        self.text_splitter = RecursiveCharacterTextSplitter(chunk_size=40, chunk_overlap=0, separators=["\n"])
+        self.num_tokens_from_string = len
+    monkeypatch.setattr(paths, "UPLOADS_DIR", tmp_path / "uploads")
+    monkeypatch.setattr(retriever_module, "HybridRetriever", FakeRetriever)
+    monkeypatch.setattr(ingestion.HealthcareDocumentIngestor, "__init__", simple_ingestor)
+    monkeypatch.delitem(sys.modules, "app.web.app", raising=False)
+    module = importlib.import_module("app.web.app")
+    client = module.app.test_client()
+
+    def upload(*files):
+        """Upload (name, content) pairs; returns the messages shown."""
+        data = {"files[]": [(io.BytesIO(content), name) for name, content in files]}
+        assert client.post("/upload", data=data, content_type="multipart/form-data").status_code == 302
+        with client.session_transaction() as session:
+            return [text for _, text in session.pop("_flashes", [])]
+    yield types.SimpleNamespace(client=client, upload=upload, retriever=module.retriever, module=module,
+                                files=lambda: sorted(os.listdir(tmp_path / "uploads")))
+    sys.modules.pop("app.web.app", None)
+
+
+@pytest.mark.parametrize("name,shown", [
+    ("रिपोर्ट.txt", "रिपोर्ट.txt"), ("मेरी report (1).TXT", "मेरी report (1).txt"), ("血液検査.txt", "血液検査.txt"),
+    ("../../etc/passwd.txt", "passwd.txt"), ("C:\\Users\\me\\note.txt", "note.txt"),
+    ("a:b?.txt", "a_b_.txt"), (".txt", "document.txt"), ("..txt", "document.txt")])
+def test_file_names(web, name, shown):
+    assert web.upload((name, b"Some text")) == [f"Added {shown} (1 new chunk)"]
+    assert len(web.files()) == 1 and web.files()[0].endswith("_" + shown)
+
+
+@pytest.mark.parametrize("letter", ["a", "र", "🫀"])
+def test_very_long_file_name(web, letter):
+    assert web.upload((letter * 250 + ".txt", b"Some text"))[0].startswith("Added")
+    assert len(web.files()[0].encode("utf-8")) < 150
+
+
+def test_same_content_under_two_names_is_kept_once(web):
+    messages = web.upload(("a.txt", b"Same text"), ("b.txt", b"Same text"))
+    assert messages[1] == "b.txt is already uploaded (as a.txt), nothing new was added"
+    assert len(web.files()) == 1
+
+
+def test_passage_shared_by_two_uploads_survives_removing_one(web):
+    web.upload(("one.txt", b"A passage that is in both of the files\nOnly in the first one"),
+               ("two.txt", b"A passage that is in both of the files\nOnly in the second one"))
+    first = next(name for name in web.files() if name.endswith("one.txt"))
+    web.client.post(f"/uploads/{first}/delete")
+    texts = [c.page_content.strip() for c in web.retriever.stored]
+    assert sorted(texts) == ["A passage that is in both of the files", "Only in the second one"]
+
+
+def test_file_locked_by_another_program_stays_listed_and_searchable(web, monkeypatch):
+    web.upload(("a.txt", b"Some text"))
+    def locked(path):
+        raise PermissionError(13, "in use")
+    monkeypatch.setattr(web.module.os, "remove", locked)
+    assert web.client.post(f"/uploads/{web.files()[0]}/delete").status_code == 302
+    monkeypatch.undo()
+    assert len(web.retriever.stored) == 1
+
+
+@pytest.mark.parametrize("content", [b"", b"  \n ", b"%PDF-1.4 rubbish"])
+def test_unreadable_files_are_not_kept(web, content):
+    name = "x.pdf" if content.startswith(b"%PDF") else "x.txt"
+    assert web.upload((name, content))[0].startswith(("No text found", "Could not add"))
+    assert web.files() == []
+
+
+@pytest.mark.parametrize("ticked", [True, False])
+def test_include_uploads_checkbox(web, ticked):
+    page = web.client.get("/").get_data(as_text=True)
+    assert 'name="include_uploads" value="1"' in page
+    web.client.post("/query", data={"question": "als", "k": "3", **({"include_uploads": "1"} if ticked else {})})
+    assert web.client.get("/results").status_code == 200
+    assert web.retriever.asked == [("als", 3, ticked)]
+
+
+@pytest.mark.parametrize("body", ["[1]", '"hi"', "null", "{}", "not json", '{"question": null}',
+                                  '{"question": 5}', '{"question": "  "}', '{"question": "\\ud800"}'])
+def test_api_refuses_bad_requests(web, body):
+    response = web.client.post("/api/query", data=body, content_type="application/json")
+    assert response.status_code == 400 and "question" in response.get_json()["error"]
+
+
+@pytest.mark.parametrize("k,used", [("0", 1), ("-3", 1), ("99", 10), ("null", 5), ('"abc"', 5), ("1e999", 5), ("[]", 5)])
+def test_api_survives_any_k(web, k, used):
+    response = web.client.post("/api/query", data=f'{{"question": "als \\ud800", "k": {k}}}',
+                               content_type="application/json")
+    assert response.status_code == 200
+    assert web.retriever.asked == [("als", used, True)]

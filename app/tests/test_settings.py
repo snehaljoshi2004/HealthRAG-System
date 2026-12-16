@@ -8,7 +8,7 @@ import pytest
 
 from app import settings
 from app.paths import APP_DIR
-from app.tests.conftest import SETTINGS
+from app.tests import SETTINGS
 
 TOP = APP_DIR.parent
 # The app's own code (not the tests, nor a virtual environment made inside app/)
@@ -109,3 +109,10 @@ def test_bad_number_names_the_setting(value):
     os.environ["X_TEST"] = value
     with pytest.raises(ValueError, match="X_TEST must be a whole number"):
         settings.number("X_TEST", 9000)
+
+
+def test_number_below_the_minimum_is_refused():
+    os.environ["X_TEST"] = "0"
+    assert settings.number("X_TEST", 5) == 0
+    with pytest.raises(ValueError, match="X_TEST must be at least 1"):
+        settings.number("X_TEST", 5, minimum=1)

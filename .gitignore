@@ -8,7 +8,6 @@ venv/
 
 # Generated indexes (rebuilt by the setup steps in README)
 chroma_db/
-bm25_index.pkl
 
 # Evaluation runs: keep only the summaries cited in the README
 app/evaluation/results/*

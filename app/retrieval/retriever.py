@@ -1,6 +1,5 @@
 # hybrid_retriever.py
 import os
-import pickle
 import re
 import numpy as np
 from typing import Dict, List, Tuple
@@ -13,14 +12,10 @@ import torch
 import logging
 
 from app import settings
-from app.paths import BM25_PATH, CHROMA_DIR
+from app.paths import CHROMA_DIR
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
-
-# Version of the saved BM25 file. Bump it whenever _tokenize changes, so old
-# index files (built with the old tokenizer) are rebuilt automatically.
-BM25_FORMAT = 2
 
 # Very common English words. They appear in almost every chunk, so for BM25
 # they add noise rather than meaning.
@@ -114,10 +109,8 @@ def check_index_model(persist_directory: str, model_name: str) -> None:
 
 
 class HybridRetriever:
-    def __init__(self, persist_directory=str(CHROMA_DIR), bm25_index_path=str(BM25_PATH),
-                 embedding_model=None, embeddings=None, use_reranker=None):
+    def __init__(self, persist_directory=str(CHROMA_DIR), embedding_model=None, embeddings=None, use_reranker=None):
         self.persist_directory = persist_directory
-        self.bm25_index_path = bm25_index_path
         
         # Set device
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -139,8 +132,9 @@ class HybridRetriever:
             embedding_function=self.embeddings
         )
         
-        # Load or create BM25 index
-        self.chunks, self.bm25 = self._load_or_create_bm25()
+        # The BM25 index is built from ChromaDB at every start (0.05 s for the built-in documents).
+        # It used to be saved to a file too, which could be out of date or damaged.
+        self.chunks, self.bm25 = self._build_bm25()
         
         # Cross-encoder reranker: loaded only when used (it costs memory and time)
         self.use_reranker = USE_RERANKER if use_reranker is None else use_reranker
@@ -151,30 +145,8 @@ class HybridRetriever:
         
         logger.info("✓ Hybrid retriever ready!")
     
-    def _load_or_create_bm25(self) -> Tuple[List[Dict], BM25Okapi]:
-        """Load the saved BM25 index if it matches ChromaDB, otherwise rebuild it"""
-        if os.path.exists(self.bm25_index_path):
-            logger.info("Loading existing BM25 index...")
-            with open(self.bm25_index_path, 'rb') as f:
-                saved = pickle.load(f)
-            
-            # Files from before BM25_FORMAT existed are plain (chunks, bm25) tuples
-            if not isinstance(saved, dict) or saved.get('format') != BM25_FORMAT:
-                logger.info("BM25 index was built with an older tokenizer, rebuilding...")
-                return self._build_bm25()
-            chunks, bm25 = saved['chunks'], saved['bm25']
-            
-            # The saved index is stale if ChromaDB has changed since it was built
-            # (e.g. ingestion was re-run or documents were uploaded)
-            stored = len(self.vectorstore.get(include=[])['ids'])
-            if len(chunks) == stored:
-                return chunks, bm25
-            logger.info(f"BM25 index is out of date ({len(chunks)} chunks vs {stored} in ChromaDB), rebuilding...")
-        
-        return self._build_bm25()
-    
     def _build_bm25(self) -> Tuple[List[Dict], BM25Okapi]:
-        """Build the BM25 index from every chunk in ChromaDB and save it"""
+        """Build the BM25 index from every chunk in ChromaDB"""
         logger.info("Creating BM25 index from chunks...")
         
         # Get all chunks from vectorstore
@@ -200,11 +172,6 @@ class HybridRetriever:
         
         # Create BM25 index
         bm25 = BM25Okapi(tokenized_corpus)
-        
-        # Save for future use
-        logger.info(f"Saving BM25 index to {self.bm25_index_path}")
-        with open(self.bm25_index_path, 'wb') as f:
-            pickle.dump({'format': BM25_FORMAT, 'chunks': chunks, 'bm25': bm25}, f)
         
         return chunks, bm25
     
@@ -278,18 +245,20 @@ class HybridRetriever:
     # Standard constant for Reciprocal Rank Fusion (from the original RRF paper)
     RRF_K = 60
 
-    def hybrid_search(self, query: str, k: int = 20) -> List[Dict]:
+    def hybrid_search(self, query: str, k: int = 20, include_uploads: bool = True) -> List[Dict]:
         """
         Get k candidates from vector search and k from BM25, then merge them
         with Reciprocal Rank Fusion: each list adds 1 / (60 + rank).
         RRF uses only positions, so the two incompatible score scales are never
         mixed, and a chunk found by both lists gets credit from both.
+        include_uploads=False searches the built-in documents only.
         Returns the candidates sorted by RRF score, best first.
         """
         candidates = {}  # chunk text -> candidate
 
         # Vector search (rank 1 = closest in meaning)
-        vector_results = self.vectorstore.similarity_search_with_score(query, k=k)
+        vector_results = self.vectorstore.similarity_search_with_score(
+            query, k=k, **({} if include_uploads else {'filter': {'uploaded': {'$ne': True}}}))
         for rank, (doc, _distance) in enumerate(vector_results, 1):
             candidates[doc.page_content] = {
                 'document': doc,
@@ -300,6 +269,8 @@ class HybridRetriever:
 
         # BM25 search (rank 1 = best keyword match)
         bm25_scores = self.bm25.get_scores(self._tokenize(query))
+        if not include_uploads:
+            bm25_scores = np.where([c['metadata'].get('uploaded') is True for c in self.chunks], 0, bm25_scores)
         bm25_top_indices = np.argsort(bm25_scores)[::-1][:k]
         for rank, idx in enumerate(bm25_top_indices, 1):
             if bm25_scores[idx] <= 0:
@@ -347,7 +318,8 @@ class HybridRetriever:
         right passage, ranked first, had the lowest similarity.)"""
         return candidate['rrf_score'] / (2.0 / (self.RRF_K + 1))
 
-    def retrieve(self, query: str, k: int = 5, use_reranker: bool = None) -> List[Tuple[Document, float]]:
+    def retrieve(self, query: str, k: int = 5, use_reranker: bool = None,
+                 include_uploads: bool = True) -> List[Tuple[Document, float]]:
         """
         Complete retrieval pipeline:
         1. Hybrid search: 4k candidates from each method, merged with RRF
@@ -355,7 +327,7 @@ class HybridRetriever:
            Off (the default): keep the top k by RRF, with their match score (see match_score).
         """
         use_reranker = self.use_reranker if use_reranker is None else use_reranker
-        candidates = self.hybrid_search(query, k=k * 4)
+        candidates = self.hybrid_search(query, k=k * 4, include_uploads=include_uploads)
         
         if not use_reranker:
             return [(c['document'], self.match_score(c)) for c in candidates[:k]]

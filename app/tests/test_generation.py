@@ -25,7 +25,7 @@ class FakeRetriever:
     def __init__(self, n=3):
         self.n = n
 
-    def retrieve(self, question, k=5):
+    def retrieve(self, question, k=5, include_uploads=True):
         return [(Document(page_content=f"passage {i}", metadata={"source_file": f"doc{i}.md"}), 0.9)
                 for i in range(1, self.n + 1)][:k]
 
@@ -177,3 +177,20 @@ def test_prompt_states_the_role_and_the_labels_rule():
     assert "not a doctor" in SYSTEM_PROMPT
     assert "never work it out again or contradict it" in SYSTEM_PROMPT
     assert "say that a doctor should interpret them" in SYSTEM_PROMPT
+
+
+# ---------- The model replies without an answer ----------
+
+@pytest.mark.parametrize("choices", [
+    None, [], [None], [""], ["   "], ["<think>only reasoning</think>"], ["<think>cut off while reasoning"]])
+def test_empty_answer_is_reported_not_shown_as_a_blank_answer(choices):
+    gen = AnswerGenerator(base_url="http://localhost:1/v1")
+    reply = types.SimpleNamespace(choices=choices and [
+        types.SimpleNamespace(message=types.SimpleNamespace(content=c)) for c in choices])
+    gen.client = types.SimpleNamespace(chat=types.SimpleNamespace(
+        completions=types.SimpleNamespace(create=lambda **kwargs: reply)))
+    retriever = types.SimpleNamespace(
+        retrieve=lambda question, k, include_uploads: [(Document(page_content="text", metadata={}), 0.9)])
+    result = answer_question(retriever, gen, "question?")
+    assert result["answer"] is None and "empty answer" in result["error"]
+    assert len(result["sources"]) == 1          # the passages are still shown

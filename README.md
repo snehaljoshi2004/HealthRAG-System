@@ -40,7 +40,7 @@ You can also upload your own **lab report** (PDF) and ask about it: "What is my 
 - **Lab report test suite** (`app/evaluation/lab_eval.py`, `lab_reports.py`): 5 made-up lab reports in different PDF layouts and 39 questions, scored automatically for any model (see Lab reports).
 - **Benchmark** (`app/evaluation/benchmark.py`): asks 80 labelled questions four ways (vector only, BM25 only, hybrid with RRF, hybrid + reranker) and reports Hit@1, Hit@5, MRR and speed.
 - **Embedding comparison** (`app/evaluation/compare_embeddings.py`): builds a temporary index with each candidate embedding model and runs the benchmark on it.
-- **Tests** (`app/tests/`): 179 `pytest` tests in 6 files, one per part of the app: rank fusion, reranking, uploads, citations, lab result parsing on all 5 layouts, the guard, and the evaluation judges. Many use answers real models gave. They run in seconds without models or an LLM.
+- **Tests** (`app/tests/`): 289 `pytest` tests in 7 files, one per part of the app: settings, rank fusion, reranking, uploads, citations, lab result parsing on all 5 layouts, the guard, and the evaluation judges. Many use answers real models gave. They run in seconds without models or an LLM.
 
 ## Project structure
 
@@ -53,6 +53,7 @@ HealthRAG-System/
     ├── retrieval/               hybrid search: BM25 + vector search, merged with RRF
     ├── generation/              the LLM answer, the answer guard, and a command-line tool (ask.py)
     ├── web/                     the Flask app, with its templates/ and static/ files
+    ├── settings.py              loads .env; every setting is read through it
     ├── paths.py                 where every file lives (all paths are built from the app/ folder)
     ├── evaluation/              measuring the app (not part of it)
     │   ├── benchmark.py         retrieval benchmark (80 questions)
@@ -63,15 +64,14 @@ HealthRAG-System/
     ├── data/
     │   ├── raw/                 the built-in documents (42 Markdown files)
     │   └── evaluation/          the benchmark questions (rag_dataset_clean.json)
-    ├── scripts/                 one-off data preparation, kept to show where the data came from
-    ├── tests/                   179 tests in 6 files, one per part of the app
+    ├── tests/                   289 tests in 7 files, one per part of the app
     ├── docs/images/             README screenshots
-    └── requirements.txt         pinned dependencies (requirements-dev.txt adds the test tools)
+    └── requirements.txt         pinned dependencies
 ```
 
-README.md stays outside `app/` because GitHub only shows a README from the top of the repository, and `.gitignore` stays there so it protects the whole repository. Files made on your machine also go inside `app/`: `.env`, `chroma_db/`, `bm25_index.pkl` and `data/uploads/` (none of them are committed). Run every command from the top folder (`HealthRAG-System`).
+README.md stays outside `app/` because GitHub only shows a README from the top of the repository, and `.gitignore` stays there so it protects the whole repository. Files made on your machine also go inside `app/`: `.env`, `chroma_db/` and `data/uploads/` (none of them are committed). Run every command from the top folder (`HealthRAG-System`).
 
-`app/scripts/dataset.py` (`python -m app.scripts.dataset`) downloads the RAGCare-QA dataset from Hugging Face, and `app/scripts/sample_doc.py` builds the Markdown files in `app/data/raw` from `app/data/evaluation/rag_dataset_clean.json`. The step that produced that cleaned file from the download is not in the repository; the file itself is kept.
+The Markdown files in `app/data/raw` and the questions in `app/data/evaluation/rag_dataset_clean.json` were prepared once from the RAGCare-QA dataset (see [Dataset](#dataset)) and are kept as they are, because the results below were measured on them.
 
 ---
 
@@ -84,7 +84,7 @@ flowchart LR
         LV --> B[Chunking<br/>800 tokens, 100 overlap]
         B --> C[bge-small embeddings]
         C --> D[(ChromaDB)]
-        D --> E[(BM25 index<br/>built on first run)]
+        D --> E[(BM25 index<br/>built at each start)]
     end
     subgraph Query
         Q[Question] --> V[Vector search]
@@ -145,7 +145,7 @@ For each question, both searches return up to 4k candidates (20 each for the def
 **Source:**  
 https://huggingface.co/datasets/ChatMED-Project/RAGCare-QA
 
-The searchable document collection is the 44 source documents in `app/data/raw/`.
+The searchable document collection is the 42 source documents in `app/data/raw/`.
 
 ---
 
@@ -274,13 +274,13 @@ The lab report cases use a made-up report and are worded in ways the prompt neve
 
 - **Answer quality is measured only for lab reports.** The lab report suite checks answers against known values, but for the built-in documents the safety test checks rule-following, not correctness: one tested answer cites a passage but misstates it. Next: check how often answers stick to the cited passages (faithfulness).
 - **Scanned reports and phone photos are not read.** Only PDFs with a text layer work; a scan has no text to read. Next: OCR.
-- **Lab report coverage.** The 5 test layouts are made up; unusual layouts (a result split over two lines, two tables side by side) are left unlabelled rather than guessed. The guard recognises general condition words (anemia, diabetes, deficiency, disease...), not every disease name.
+- **Lab report coverage.** The 5 test layouts are made up; unusual layouts (a result split over two lines, two tables side by side) are left unlabelled rather than guessed. If a row prints the previous result next to the current one, both values are shown and the row is not compared with its range. The guard recognises general condition words (anemia, diabetes, deficiency, disease...), not every disease name.
 - **Abbreviations.** A question in full words can miss a test printed as an abbreviation ("total iron binding capacity" vs "TIBC"); mistral missed it, llama and gpt-oss did not.
 - **Easy test setting.** The documents in `app/data/raw` were built from the same dataset's passages, so every answer is guaranteed to be in the collection. Real-world documents would be harder. Next: test on full-text source documents.
 - **The match score is not a relevance score.** It shows how strongly keyword and meaning search agree; a passage sharing rare words with the question can score high without answering it. A relevance score needs the reranker, which is off because it didn't improve the ranking.
 - **The number check covers amounts with units** (mg, g, mL, IU, mmol...). Other made-up facts in an answer about the built-in documents are not checked; a general check that every sentence is supported by the passage it cites (faithfulness) is the next step.
 - **Not deployed.** It runs locally only. Next: Docker setup and a hosted demo.
-- **Generated files are not in the repo.** `app/chroma_db/` and `app/bm25_index.pkl` are built locally by the setup steps below.
+- **The index is not in the repo.** `app/chroma_db/` is built locally by the setup steps below.
 
 ---
 
@@ -329,7 +329,6 @@ ollama pull llama3.2:3b
 #    Cloud: create app/.env with the Groq lines (see Settings below)
 
 # 6. Run the application
-#    (on the first run it also builds app/bm25_index.pkl from app/chroma_db/)
 #    Debug mode is off by default; set FLASK_DEBUG=1 in app/.env while developing.
 #    For a public online demo, set DEMO_MODE=1 to turn uploads off
 #    (see Settings below for all settings)
@@ -342,7 +341,9 @@ python -m app.generation.ask "What does a positive Babinski sign with muscle atr
 
 ### Settings
 
-Everything works without settings (Ollama with `llama3.2:3b`). To change something, create a file named `.env` in the `app` folder and put one setting per line, like `LLM_MODEL=mistral`. Git ignores `.env`, so a key you put there stays on your computer.
+Everything works without settings (Ollama with `llama3.2:3b`). To change something, create a file named `.env` in the `app` folder and put one setting per line, like `LLM_MODEL=mistral`. Git ignores `.env`, so a key you put there stays on your computer. Restart the app after a change.
+
+On/off settings accept `1`/`0`, `true`/`false`, `yes`/`no` or `on`/`off`. A setting left empty (`LLM_MODEL=`) means its default. A value that makes no sense (`DEMO_MODE=enabled`) stops the app with a message naming the setting, so a typing mistake can't silently turn something off.
 
 To use Groq instead of Ollama (free key at https://console.groq.com/keys):
 
@@ -362,7 +363,7 @@ LLM_MAX_RETRIES=5
 | `LLM_MAX_PASSAGE_CHARS` | `9000` | Characters of passages sent to the LLM. 9000 fits Ollama's default context; raise it (e.g. 20000) with a larger context or a cloud API |
 | `EMBEDDING_MODEL` | `BAAI/bge-small-en-v1.5` | The embedding model. After changing it, rebuild the index with `python -m app.ingestion.ingestion` |
 | `EMBEDDING_QUERY_INSTRUCTION` | off | Text put in front of questions only. bge's recommended one made no difference when measured |
-| `USE_RERANKER` | `0` | `1` turns the cross-encoder reranker on (no better with bge-small and about 10 times slower) |
+| `USE_RERANKER` | off | `1` turns the cross-encoder reranker on (no better with bge-small and about 10 times slower) |
 | `FLASK_SECRET_KEY` | random | Any long random string, so sessions survive restarts. Make one with `python -c "import secrets; print(secrets.token_hex(32))"` |
 | `FLASK_DEBUG` | off | `1` while developing (auto-reload and detailed error pages) |
 | `HOST` / `PORT` | `127.0.0.1` / `5000` | `0.0.0.0` lets other machines reach the app (e.g. Docker) |
@@ -382,6 +383,7 @@ http://localhost:5000
 - Navigate to home page
 - Type medical question
 - Select number of results (3/5/10)
+- Untick "Include uploaded documents" to search only the built-in documents
 - Click Ask Question
 - Read the answer; the numbers in brackets point to the sources below it
 - Passages the answer used are marked "Cited in answer"
@@ -398,11 +400,11 @@ http://localhost:5000
 - Click Evaluate in navigation
 - See Hit@1, Hit@5 and MRR for the app's search mode
 - Compare vector only, BM25 only, hybrid with RRF and hybrid + reranker; the app's mode is marked
-- Refresh the numbers with `python -m app.evaluation.benchmark`
+- Refresh the numbers with `python -m app.evaluation.benchmark` (your uploads are left out; a quick check with `--limit 10` is not saved)
 
 ## Run the tests
 ```bash
-pip install -r app/requirements-dev.txt
+pip install pytest==8.4.2
 python -m pytest
 
 # With Ollama running (or Groq set in app/.env):

@@ -37,7 +37,7 @@ LLM_API_KEY = settings.text("LLM_API_KEY", "ollama")  # Ollama needs a value but
 LLM_MAX_RETRIES = settings.number("LLM_MAX_RETRIES", 1)
 
 MAX_PASSAGES = 5
-MAX_PASSAGE_CHARS = settings.number("LLM_MAX_PASSAGE_CHARS", 9000)
+MAX_PASSAGE_CHARS = settings.number("LLM_MAX_PASSAGE_CHARS", 9000, minimum=1)
 
 NOT_FOUND = "I could not find the answer in the provided documents."
 
@@ -102,6 +102,10 @@ def find_citations(answer: str, num_passages: int) -> List[int]:
     return sorted(found)
 
 
+class EmptyAnswer(OpenAIError):
+    """The model replied, but without an answer."""
+
+
 class AnswerGenerator:
     def __init__(self, base_url: str = LLM_BASE_URL, model: str = LLM_MODEL,
                  api_key: str = LLM_API_KEY, timeout: float = 120):
@@ -121,9 +125,12 @@ class AnswerGenerator:
                 {"role": "user", "content": build_prompt(question, passages)},
             ],
         )
-        answer = response.choices[0].message.content or ""
-        # Some models (e.g. Qwen) add hidden reasoning in <think> tags; drop it.
-        answer = re.sub(r"<think>.*?</think>", "", answer, flags=re.DOTALL).strip()
+        answer = (response.choices[0].message.content or "") if response.choices else ""
+        # Some models (e.g. Qwen) add hidden reasoning in <think> tags; drop it. A reply cut
+        # off while still reasoning has no closing tag, and no answer after it.
+        answer = re.sub(r"<think>.*?(</think>|$)", "", answer, flags=re.DOTALL).strip()
+        if not answer:
+            raise EmptyAnswer("the model returned an empty answer")
         # Safety doesn't depend on the model obeying: check the answer in code
         replaced = guard.check(question, answer, passages, rarity=rarity)
         if replaced:
@@ -134,12 +141,13 @@ class AnswerGenerator:
                 "guarded": replaced["reason"] if replaced else None}
 
 
-def answer_question(retriever, generator: AnswerGenerator, question: str, k: int = 5) -> Dict:
+def answer_question(retriever, generator: AnswerGenerator, question: str, k: int = 5,
+                    include_uploads: bool = True) -> Dict:
     """Full RAG: retrieve passages, then generate a cited answer from them.
 
     If the LLM can't be reached, the passages are still returned with an error
     message, so the app keeps working as a search tool."""
-    results = retriever.retrieve(question, k=k)
+    results = retriever.retrieve(question, k=k, include_uploads=include_uploads)
     sources = [
         {
             "number": i,
@@ -160,6 +168,9 @@ def answer_question(retriever, generator: AnswerGenerator, question: str, k: int
     try:
         rarity = retriever.word_rarity() if hasattr(retriever, "word_rarity") else None
         output.update(generator.generate(question, [s["content"] for s in sources], rarity=rarity))
+    except EmptyAnswer as e:
+        logger.error(f"LLM call failed: {e}")
+        output["error"] = f"{generator.model} returned an empty answer. Please ask again."
     except OpenAIError as e:
         logger.error(f"LLM call failed: {e}")
         output["error"] = (f"Could not get an answer from {generator.model} at {generator.base_url} "

@@ -36,12 +36,14 @@ def text(name: str, default: str = "") -> str:
     return os.getenv(name, "").strip() or default
 
 
-def number(name: str, default: int) -> int:
+def number(name: str, default: int, minimum: int = 0) -> int:
     value = text(name)
     if not value:
         return default
     if not value.isdecimal():
         raise ValueError(f"Setting {name} must be a whole number like {default}, not {value!r}")
+    if int(value) < minimum:
+        raise ValueError(f"Setting {name} must be at least {minimum}, not {value}")
     return int(value)
 
 

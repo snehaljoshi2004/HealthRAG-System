@@ -6,8 +6,9 @@ from html.parser import HTMLParser
 from typing import List
 from langchain_community.document_loaders import TextLoader
 from pypdf import PdfReader
+from pypdf.errors import FileNotDecryptedError
 from app.ingestion import lab_values
-from app.paths import BM25_PATH, CHROMA_DIR, RAW_DIR, UPLOADS_DIR
+from app.paths import CHROMA_DIR, RAW_DIR, UPLOADS_DIR
 from langchain.text_splitter import RecursiveCharacterTextSplitter
 from langchain.schema import Document
 from app.retrieval.retriever import EMBEDDING_MODEL, load_embeddings, write_index_model
@@ -56,10 +57,13 @@ class HealthcareDocumentIngestor:
     
     @staticmethod
     def read_text_file(file_path: str) -> str:
-        """Read a text file in UTF-8, or in the Windows encoding (cp1252) that
-        Notepad often uses. latin-1 is the last resort: it can read any bytes."""
+        """Read a text file in UTF-8, in UTF-16 (Notepad's "Unicode", recognised by its
+        first two bytes), or in the Windows encoding (cp1252) that Notepad often uses.
+        latin-1 is the last resort: it can read any bytes."""
         with open(file_path, 'rb') as f:
             data = f.read()
+        if data.startswith((b'\xff\xfe', b'\xfe\xff')):
+            return data.decode('utf-16', errors='replace')
         for encoding in ('utf-8-sig', 'cp1252', 'latin-1'):  # utf-8-sig also removes a BOM
             try:
                 return data.decode(encoding)
@@ -70,7 +74,8 @@ class HealthcareDocumentIngestor:
     def html_to_text(html: str) -> str:
         """Visible text of an HTML page: tags are removed, the contents of
         <script>, <style> and <head> are skipped, and block elements such as
-        headings, paragraphs and list items start on a new line."""
+        headings, paragraphs and list items start on a new line. Table cells are
+        separated by a space, so "Hemoglobin" and "10.8" don't become one word."""
         class TextExtractor(HTMLParser):
             SKIP = {'script', 'style', 'head', 'noscript'}
             BLOCK = {'p', 'div', 'br', 'li', 'tr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'section', 'article', 'table'}
@@ -78,8 +83,12 @@ class HealthcareDocumentIngestor:
                 super().__init__()
                 self.parts, self.skipping = [], 0
             def handle_starttag(self, tag, attrs):
-                if tag in self.SKIP:
+                if tag == 'body':
+                    self.skipping = 0       # HTML allows leaving out </head>
+                elif tag in self.SKIP:
                     self.skipping += 1
+                elif tag in ('td', 'th'):
+                    self.parts.append(' ')
                 elif tag in self.BLOCK:
                     self.parts.append('\n')
             def handle_endtag(self, tag):
@@ -92,6 +101,7 @@ class HealthcareDocumentIngestor:
                     self.parts.append(data)
         parser = TextExtractor()
         parser.feed(html)
+        parser.close()      # hands over text still waiting at the end, e.g. after an "&"
         text = ''.join(parser.parts)
         lines = (re.sub(r'[ \t]+', ' ', line).strip() for line in text.splitlines())
         return '\n'.join(line for line in lines if line)
@@ -105,7 +115,11 @@ class HealthcareDocumentIngestor:
         one line ("FERRITIN 7.20 ng/mL 20 - 110"). Runs of spaces are collapsed
         so the padding does not waste tokens."""
         documents = []
-        for number, page in enumerate(PdfReader(file_path).pages):
+        try:
+            pages = list(PdfReader(file_path).pages)
+        except FileNotDecryptedError:
+            raise ValueError("it is protected with a password. Save a copy without the password and upload that")
+        for number, page in enumerate(pages):
             try:
                 text = page.extract_text(extraction_mode="layout")
             except Exception:  # unusual PDFs: fall back to plain mode
@@ -272,15 +286,12 @@ class HealthcareDocumentIngestor:
         
         return vectorstore
     
-    def clear_index(self, bm25_index_path: str = str(BM25_PATH)):
-        """Delete the stored index and the BM25 file, so a re-run rebuilds
+    def clear_index(self):
+        """Delete the stored index, so a re-run rebuilds
         the index from scratch instead of adding a second copy of everything."""
         if os.path.exists(self.persist_directory):
             Chroma(persist_directory=self.persist_directory, embedding_function=self.embeddings).delete_collection()
             logger.info(f"Cleared the existing index in {self.persist_directory}")
-        if os.path.exists(bm25_index_path):
-            os.remove(bm25_index_path)
-            logger.info(f"Deleted {bm25_index_path} (it will be rebuilt on the next app start)")
     
     def process_directory(self, directory_path: str) -> Chroma:
         """Complete pipeline: load, chunk, ingest"""

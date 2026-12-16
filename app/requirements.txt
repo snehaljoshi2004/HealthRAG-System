@@ -33,6 +33,7 @@ numpy==1.26.4
 
 # Documents: PDF uploads and token counting for chunking
 pypdf==6.21.4
+cryptography==43.0.3        # for pypdf: PDFs with AES encryption (many labs protect reports against editing)
 tiktoken==0.14.0
 
 # Answer generation (any OpenAI-compatible API: Ollama, Groq, OpenAI) and .env settings

@@ -195,3 +195,42 @@ def test_duplicates_with_different_headings_are_removed():
 def test_different_chunks_are_kept():
     chunks = [Document(page_content=t) for t in ["one", "two", "three"]]
     assert len(HealthcareDocumentIngestor.remove_duplicate_chunks(chunks)) == 3
+
+
+# ---------- Rows with more than one number that could be the result ----------
+
+@pytest.mark.parametrize("line,values", [
+    ("Hemoglobin 10.8 13.1 12.0 - 15.0", "10.8 and 13.1"),
+    ("Hemoglobin 10.8 g/dL 13.1 12.0 - 15.0", "10.8 and 13.1 g/dL"),
+    ("Hemoglobin 10.8 L 13.1 g/dL 12.0 - 15.0", "10.8 and 13.1 g/dL"),
+    ("Hemoglobin 12.0 - 15.0 10.8 13.1", "10.8 and 13.1"),
+    ("Platelets 120000 150000 180000 150000 - 450000", "120000 and 150000 and 180000")])
+def test_previous_result_column_is_not_guessed(line, values):
+    # The last number was taken: a LOW hemoglobin was called within the range (Dec 16)
+    text, results = annotate_text(line)
+    assert results[0]["status"] == "VALUES"
+    assert f"result {values}; " in text and text.endswith("several values in this row, not compared")
+
+
+def test_report_with_previous_results_is_still_protected():
+    from app.generation import guard
+    text, results = annotate_text("Hemoglobin 10.8 13.1 12.0 - 15.0\nMCV 72 75 76 - 96\nTSH 2.1 2.4 0.3 - 4.2")
+    passages = [text, summary(results, "report.pdf")]
+    rows = guard.lab_rows(passages)
+    assert len(rows) == 3 and guard.flagged_rows(rows) == []
+    checked = guard.check("Am I anemic?", "Yes, you have anemia [1].", passages)
+    assert "you have anemia" not in checked["answer"] and "10.8 and 13.1" in checked["answer"]
+
+
+@pytest.mark.parametrize("line,name,value,status", [
+    ("CA 125 20 U/mL < 35", "CA 125", "20", "IN RANGE"),
+    ("CA 125 < 35 20 U/mL", "CA 125", "20", "IN RANGE"),            # was read as 125, HIGH
+    ("Vitamin B 12 180 pg/mL 211 - 911", "Vitamin B 12", "180", "LOW"),
+    ("Vitamin B 12 211 - 911 350 pg/mL", "Vitamin B 12", "350", "IN RANGE"),
+    ("Vitamin D 25 OH 18 ng/mL 30 - 100", "Vitamin D 25 OH", "18", "LOW"),
+    ("Free T 4 0.71 ng/dL 0.93 - 1.70", "Free T 4", "0.71", "LOW"),
+    ("T 4 6.1 ug/dL 5.1 - 14.1", "T 4", "6.1", "IN RANGE"),
+    ("Hemoglobin 10.8 12.0 - 15.0 13.1", "Hemoglobin", "10.8", "LOW")])
+def test_number_in_the_test_name_is_not_the_result(line, name, value, status):
+    result = annotate_text(line)[1][0]
+    assert (result["name"], result["value_text"], result["status"]) == (name, value, status)

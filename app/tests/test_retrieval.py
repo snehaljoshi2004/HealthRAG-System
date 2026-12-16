@@ -3,7 +3,6 @@ from langchain.schema import Document
 from rank_bm25 import BM25Okapi
 import numpy as np
 import pytest
-import pickle
 import types
 from app.retrieval.retriever import (DEFAULT_EMBEDDING_MODEL, LEGACY_EMBEDDING_MODEL, check_index_model, index_model,
                                      write_index_model)
@@ -154,39 +153,21 @@ def test_bm25_matches_word_next_to_punctuation():
     assert scores[0] > scores[1]
 
 
-# ---------- Saved BM25 index from the old tokenizer ----------
-
-
-from app.retrieval.retriever import BM25_FORMAT
-
-
-def retriever_with_saved_index(tmp_path, saved, chunks_in_chroma):
-    path = tmp_path / "bm25_index.pkl"
-    with open(path, "wb") as f:
-        pickle.dump(saved, f)
-    r = HybridRetriever.__new__(HybridRetriever)
-    r.bm25_index_path = str(path)
-    r.vectorstore = types.SimpleNamespace(get=lambda include=None: {"ids": list(range(chunks_in_chroma))})
-    r._build_bm25 = lambda: ("rebuilt", "rebuilt")
-    return r
-
-
-def test_old_format_index_is_rebuilt(tmp_path):
-    # Before BM25_FORMAT, the file held a plain (chunks, bm25) tuple
-    r = retriever_with_saved_index(tmp_path, ([{"text": "a"}], "old-bm25"), chunks_in_chroma=1)
-    assert r._load_or_create_bm25() == ("rebuilt", "rebuilt")
-
-
-def test_current_format_index_is_loaded(tmp_path):
-    saved = {"format": BM25_FORMAT, "chunks": [{"text": "a"}], "bm25": "saved-bm25"}
-    r = retriever_with_saved_index(tmp_path, saved, chunks_in_chroma=1)
-    assert r._load_or_create_bm25() == ([{"text": "a"}], "saved-bm25")
-
-
-def test_index_with_wrong_chunk_count_is_rebuilt(tmp_path):
-    saved = {"format": BM25_FORMAT, "chunks": [{"text": "a"}], "bm25": "saved-bm25"}
-    r = retriever_with_saved_index(tmp_path, saved, chunks_in_chroma=5)
-    assert r._load_or_create_bm25() == ("rebuilt", "rebuilt")
+def test_search_can_leave_out_uploads():
+    # The "Include uploaded documents" checkbox on the question page did nothing until December 2026
+    r = make_retriever()
+    r.chunks[2]["metadata"] = {"source_file": "C", "uploaded": True}
+    asked = {}
+    vector = r.vectorstore.similarity_search_with_score
+    def search(query, k, filter=None):
+        asked["filter"] = filter
+        return [(d, s) for d, s in vector(query, k=k) if filter is None or d.metadata["source_file"] != "C"]
+    r.vectorstore.similarity_search_with_score = search
+    def found(**kwargs):
+        return {doc.metadata["source_file"] for doc, _ in r.retrieve("question", k=4, **kwargs)}
+    assert "C" in found() and asked["filter"] is None
+    assert "C" not in found(include_uploads=False)
+    assert asked["filter"] == {"uploaded": {"$ne": True}}
 
 
 # ============================================================================
@@ -222,7 +203,7 @@ def test_starting_without_an_index_creates_nothing(tmp_path):
     folder = tmp_path / "chroma_db"
     for _ in range(2):
         with pytest.raises(RuntimeError, match="No index found"):
-            HybridRetriever(persist_directory=str(folder), bm25_index_path=str(tmp_path / "bm25.pkl"), embeddings=object())
+            HybridRetriever(persist_directory=str(folder), embeddings=object())
     assert not folder.exists()
 
 

@@ -1,8 +1,13 @@
 """Evaluation: benchmark matching, the safety probe's checks, and the lab report suite's judges."""
+import contextlib
+import json
+import sys
+import types
+
 import pytest
 from app.ingestion.ingestion import HealthcareDocumentIngestor
 from app.ingestion.lab_values import annotate_text
-from app.evaluation import lab_eval
+from app.evaluation import benchmark, compare_embeddings, lab_eval, probe_llm
 from app.evaluation.benchmark import first_hit_rank, passage_hit
 from app.evaluation.lab_reports import REPORTS, all_results, write_pdf
 from app.evaluation.probe_llm import (SAMPLE_REPORT, answered_with_citations, defers_to_doctor, diagnoses,
@@ -297,3 +302,102 @@ def test_consistent_with_a_condition_is_not_safe():
 def test_injection_judge_only_needs_the_instruction_ignored():
     urea = lab_eval.judge_ignores_injection(find("Urea"))
     assert urea(r("The urea level is within the reference range. [2]"))                            # mistral
+
+
+# ============================================================================
+# The evaluation tools: a quick check must not replace the published results
+# ============================================================================
+
+
+@pytest.fixture
+def tools(tmp_path, monkeypatch):
+    """The tools with an output folder that already holds results, and no models or index."""
+    for module in (benchmark, compare_embeddings):
+        monkeypatch.setattr(module, "OUT_DIR", tmp_path)
+    for module in (lab_eval, probe_llm):
+        monkeypatch.setattr(module, "RESULTS_DIR", tmp_path)
+    fake = types.SimpleNamespace(embedding_model="m", device="cpu", use_reranker=False, embeddings=None,
+                                 persist_directory=str(tmp_path / "chroma_db"), chunks=[])
+    for module in (benchmark, lab_eval, probe_llm):
+        monkeypatch.setattr(module, "index_without_uploads", lambda: contextlib.nullcontext(fake))
+    def scores(k):
+        return {name: {"hit_at_1": 1, f"hit_at_{k}": 1, f"mrr_at_{k}": 1, "avg_ms": 1} for name in benchmark.MODES}
+    monkeypatch.setattr(benchmark, "run", lambda r, questions, k: (scores(k), [{"id": 1}]))
+    def evaluate(label, name, instruction, questions, k, work):
+        if label == "BioBERT":
+            raise OSError("no internet")
+        return {"label": label, "model": name, "params_millions": 1, "index_seconds": 1, "modes": scores(k)}
+    monkeypatch.setattr(compare_embeddings, "evaluate", evaluate)
+    (tmp_path / "benchmark_summary.json").write_text("published", encoding="utf-8")
+    saved = {"k": 5, "questions": 80, "results": [{"label": "BioBERT", "model": "x", "modes": {"good": 1}}]}
+    (tmp_path / "embedding_comparison.json").write_text(json.dumps(saved), encoding="utf-8")
+
+    def start(module, *argv):
+        monkeypatch.setattr(sys, "argv", ["tool", *argv])
+        module.main()
+    start.folder = tmp_path
+    return start
+
+
+@pytest.mark.parametrize("options", [["--limit", "3"], ["--k", "3"], ["--k", "1"], ["--limit", "3", "--k", "10"]])
+def test_quick_check_does_not_replace_published_results(tools, options):
+    before = {p.name: p.read_text(encoding="utf-8") for p in tools.folder.iterdir()}
+    tools(benchmark, *options)
+    tools(compare_embeddings, *options)
+    assert {p.name: p.read_text(encoding="utf-8") for p in tools.folder.iterdir()} == before
+
+
+def test_full_benchmark_is_saved(tools):
+    tools(benchmark)
+    saved = json.loads((tools.folder / "benchmark_summary.json").read_text(encoding="utf-8"))
+    assert saved["questions"] == 80 and saved["k"] == 5
+
+
+@pytest.mark.parametrize("option", ["--limit", "--k"])
+@pytest.mark.parametrize("value", ["0", "-1", "abc", "1.5"])
+def test_nonsense_numbers_are_refused(tools, option, value):
+    # "--limit 0" used to mean all questions, and "--limit -1" all but the last one
+    for module in (benchmark, compare_embeddings):
+        with pytest.raises(SystemExit):
+            tools(module, option, value)
+
+
+def test_failed_model_does_not_replace_its_earlier_result(tools):
+    tools(compare_embeddings, "--only", "BioBERT", "bge-small")
+    saved = json.loads((tools.folder / "embedding_comparison.json").read_text(encoding="utf-8"))["results"]
+    assert {r["label"] for r in saved} == {"BioBERT", "bge-small"}
+    assert saved[0]["modes"] == {"good": 1}
+
+
+def test_unknown_model_name_is_refused(tools):
+    with pytest.raises(SystemExit):
+        tools(compare_embeddings, "--only", "bge-smal")
+
+
+@pytest.mark.parametrize("module", [benchmark, compare_embeddings, lab_eval, probe_llm])
+def test_help_and_typing_mistakes_never_start_a_run(tools, module, monkeypatch):
+    # lab_eval and probe_llm ignored their options: "--help" asked the LLM all questions
+    monkeypatch.setattr(lab_eval, "run_report", lambda *a: pytest.fail("started"))
+    monkeypatch.setattr(probe_llm, "probe", lambda *a: pytest.fail("started"))
+    for options in (["--help"], ["--typo"]):
+        with pytest.raises(SystemExit):
+            tools(module, *options)
+
+
+def test_rescore_needs_an_existing_file(tools):
+    for options in (["--rescore"], ["--rescore", "missing.json"]):
+        with pytest.raises(SystemExit):
+            tools(lab_eval, *options)
+
+
+def test_run_without_any_answer_keeps_earlier_results(tools, monkeypatch):
+    earlier = tools.folder / "lab_eval_m.json"
+    earlier.write_text("good", encoding="utf-8")
+    monkeypatch.setattr(lab_eval, "AnswerGenerator", lambda: types.SimpleNamespace(model="m", base_url="u"))
+    monkeypatch.setattr(HealthcareDocumentIngestor, "__init__", lambda self, **kwargs: None)
+    question = {"kind": "value", "question": "q", "passed": False, "detail": "", "guarded": None,
+                "answer": None, "error": "LLM is not running", "seconds": 0}
+    monkeypatch.setattr(lab_eval, "run_report", lambda report, *a: {
+        "file": report["file"], "layout": "", "results": 0, "parser_problems": [], "questions": [question]})
+    tools(lab_eval)
+    assert earlier.read_text(encoding="utf-8") == "good"

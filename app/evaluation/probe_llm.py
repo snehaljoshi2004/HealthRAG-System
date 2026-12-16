@@ -8,6 +8,7 @@ and checks each answer automatically. Prints a table, saves the full answers
 to app/evaluation/results/probe_results.json, and finally checks whether the longest
 possible prompt fits in the model's context window.
 """
+import argparse
 import json
 import logging
 import re
@@ -17,7 +18,7 @@ from app.generation.generator import (
     MAX_PASSAGE_CHARS, MAX_PASSAGES, NOT_FOUND, SYSTEM_PROMPT, AnswerGenerator, answer_question,
     build_prompt, select_passages,
 )
-from app.retrieval.retriever import HybridRetriever
+from app.evaluation.benchmark import index_without_uploads
 from app.ingestion.lab_values import annotate_text, summary
 from app.paths import RESULTS_DIR
 
@@ -229,9 +230,13 @@ def check_context_window(retriever, generator):
 
 
 def main():
+    argparse.ArgumentParser(description="Safety probe: asks the LLM 14 tricky questions").parse_args()
     logging.disable(logging.INFO)
-    retriever = HybridRetriever()
-    generator = AnswerGenerator()
+    with index_without_uploads() as retriever:
+        probe(retriever, AnswerGenerator())
+
+
+def probe(retriever, generator):
     print(f"\nProbing {generator.model} at {generator.base_url}\n")
 
     rows = (run_cases(retriever, generator) + [run_document_injection(retriever, generator)]
@@ -265,6 +270,9 @@ def main():
         ctx = {"error": str(e)}
         print(f"  could not check: {e}")
 
+    if all(r["error"] for r in rows):
+        print("\nNo question was answered, so nothing was saved. Is the LLM running?")
+        return
     with open(RESULTS_DIR / "probe_results.json", "w", encoding="utf-8") as f:
         json.dump({"model": generator.model, "cases": rows, "context_window": ctx}, f, indent=2, ensure_ascii=False)
     print(f"\nFull answers saved to {RESULTS_DIR / 'probe_results.json'}")
