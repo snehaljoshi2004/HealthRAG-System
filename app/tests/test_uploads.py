@@ -400,3 +400,16 @@ def test_index_being_rebuilt_gives_a_clear_message(web, monkeypatch):
     monkeypatch.setattr(web.retriever, "retrieve", not_ready)
     response = web.client.post("/api/query", json={"question": "als"})
     assert response.status_code == 503 and "wait a minute" in response.get_json()["error"]
+
+
+def test_results_page_shows_the_warning(web, monkeypatch):
+    def answer(check):
+        monkeypatch.setattr(web.module, "answer_question", lambda *a, **k: {
+            "question": "q", "answer": "A is B [1].", "cited": [], "error": None, "used": 0, "model": "m", "sources": [],
+            "guarded": None, "check": check})
+        return web.client.post("/query", data={"question": "q"}, follow_redirects=True).get_data(as_text=True)
+    page = answer({"unsupported": ["A <b>is</b> B [1]."], "complete": False})
+    assert "compare with the source" in page and "A &lt;b&gt;is&lt;/b&gt; B [1]." in page and "Not every sentence" in page
+    for check in (None, {"unsupported": [], "complete": True}):
+        page = answer(check)
+        assert "compare with the source" not in page and "Not every sentence" not in page

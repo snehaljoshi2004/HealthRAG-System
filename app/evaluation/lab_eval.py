@@ -280,7 +280,7 @@ def run_report(report: Dict, retriever, ingestor, generator, pdf_folder: str) ->
     try:
         for kind, question, judge in questions(report):
             start = time.perf_counter()
-            result = answer_question(retriever, generator, question, k=5)
+            result = answer_question(retriever, generator, question, k=5, check=False)
             result["score_detail"] = ""
             passed = result["error"] is None and judge(result)
             if passed and false_comparison(report, result):

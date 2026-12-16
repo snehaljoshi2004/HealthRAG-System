@@ -56,6 +56,20 @@
                     because {{ guarded }}. This answer is built from the app's own checks of your results.
                 </p>
             {% endif %}
+            {% if check and check.unsupported %}
+                <div class="alert alert-warning mt-3 mb-0">
+                    <i class="fas fa-triangle-exclamation me-2"></i><strong>Please compare with the source.</strong>
+                    The app asked {{ model }} whether the cited passage supports each sentence, and it did not confirm:
+                    <ul class="mb-0 mt-2">
+                        {% for sentence in check.unsupported %}<li>{{ sentence }}</li>{% endfor %}
+                    </ul>
+                </div>
+            {% endif %}
+            {% if check and not check.complete %}
+                <p class="small text-muted mt-3 mb-0">
+                    <i class="fas fa-circle-info me-1"></i>Not every sentence could be compared with its source this time.
+                </p>
+            {% endif %}
         {% endif %}
     </div>
     <div class="card-footer">

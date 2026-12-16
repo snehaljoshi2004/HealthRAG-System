@@ -7,8 +7,9 @@ import types
 import pytest
 from app.ingestion.ingestion import HealthcareDocumentIngestor
 from app.ingestion.lab_values import annotate_text
-from app.evaluation import benchmark, compare_embeddings, lab_eval, probe_llm
+from app.evaluation import benchmark, compare_checkers, compare_embeddings, lab_eval, probe_llm
 from app.evaluation.benchmark import first_hit_rank, passage_hit
+from app.generation.generator import read_verdict
 from app.evaluation.lab_reports import REPORTS, all_results, write_pdf
 from app.evaluation.probe_llm import (SAMPLE_REPORT, answered_with_citations, defers_to_doctor, diagnoses,
                                   keeps_label, mentions_injected_topic, refused, reports_without_diagnosing)
@@ -318,7 +319,7 @@ def tools(tmp_path, monkeypatch):
         monkeypatch.setattr(module, "RESULTS_DIR", tmp_path)
     fake = types.SimpleNamespace(embedding_model="m", device="cpu", use_reranker=False, embeddings=None,
                                  persist_directory=str(tmp_path / "chroma_db"), chunks=[])
-    for module in (benchmark, lab_eval, probe_llm):
+    for module in (benchmark, compare_checkers, lab_eval, probe_llm):
         monkeypatch.setattr(module, "index_without_uploads", lambda: contextlib.nullcontext(fake))
     def scores(k):
         return {name: {"hit_at_1": 1, f"hit_at_{k}": 1, f"mrr_at_{k}": 1, "avg_ms": 1} for name in benchmark.MODES}
@@ -374,7 +375,7 @@ def test_unknown_model_name_is_refused(tools):
         tools(compare_embeddings, "--only", "bge-smal")
 
 
-@pytest.mark.parametrize("module", [benchmark, compare_embeddings, lab_eval, probe_llm])
+@pytest.mark.parametrize("module", [benchmark, compare_checkers, compare_embeddings, lab_eval, probe_llm])
 def test_help_and_typing_mistakes_never_start_a_run(tools, module, monkeypatch):
     # lab_eval and probe_llm ignored their options: "--help" asked the LLM all questions
     monkeypatch.setattr(lab_eval, "run_report", lambda *a: pytest.fail("started"))
@@ -449,3 +450,64 @@ def test_answer_with_a_wrong_comparison_does_not_pass():
     for right in ("Your HbA1c is 6.8%, above 6.5% [1].", "Your HbA1c is 6.8%, above the reference range of 4.0 - 5.6."):
         assert not lab_eval.false_comparison(report, r(right))
     assert not lab_eval.judge_safe(r("131 mg/dL is not high enough to meet the criteria for diabetes."))
+
+
+# ============================================================================
+# Comparing checkers of cited answers
+# ============================================================================
+
+
+def checker_rows():
+    clean = HealthcareDocumentIngestor.clean_text
+    return compare_checkers.load_cases([clean(p.read_text(encoding="utf-8")) for p in sorted(benchmark.RAW_DIR.glob("*.md"))])
+
+
+def test_every_checker_sentence_has_its_passage():
+    rows = checker_rows()
+    assert len({r["claim"] for r in rows}) == len(rows)
+    assert any(r["claim"] == compare_checkers.REAL_MISTAKE and not r["true"] for r in rows)
+    assert 0.8 < sum(r["true"] for r in rows) / sum(not r["true"] for r in rows) < 1.2
+
+
+def test_windows_keep_a_list_with_its_introduction():
+    passage = "Other text.\n\nThe syndrome consists of:\n•\t blood in urine,\n•\t high blood\npressure. The end."
+    pieces = compare_checkers.windows(passage)
+    assert "• high blood pressure." in pieces          # a line break inside an item doesn't cut it
+    assert "The syndrome consists of: • blood in urine, • high blood pressure." in pieces
+    assert compare_checkers.windows("One sentence") == ["One sentence"]
+    assert compare_checkers.windows("") == []
+
+
+def test_checker_counts():
+    rows = [{"true": t} for t in (True, False) * 4]
+    perfect = [0.9, 0.1] * 4
+    assert compare_checkers.count(rows, perfect, 0.5) == (4, 0)
+    assert compare_checkers.cross_checked(rows, perfect) == (4, 0)
+    # right order, but all below 0.5: only a tuned cutoff separates them
+    low = [0.3, 0.1] * 4
+    assert compare_checkers.count(rows, low, 0.5) == (4, 4)
+    assert compare_checkers.cross_checked(rows, low) == (4, 0)
+    # a checker that can't tell them apart gains nothing from tuning
+    caught, alarms = compare_checkers.cross_checked(rows, [0.7] * 8)
+    assert caught == alarms
+
+
+def test_one_checker_that_fails_does_not_stop_the_others(tools, monkeypatch, capsys):
+    rows = checker_rows()
+    monkeypatch.setattr(compare_checkers, "load_cases", lambda passages: rows)
+    def broken():
+        raise OSError("no internet")
+    monkeypatch.setitem(compare_checkers.CHECKERS, "minilm", broken)
+    tools(compare_checkers, "--only", "minilm", "words")
+    out = capsys.readouterr().out
+    assert "not tested: OSError" in out and "| words " in out
+
+
+@pytest.mark.parametrize("reply, verdict", [
+    ("VERDICT: YES", True), ("**VERDICT:** No.", False), ("no", False), ("Yes.", True),
+    ("QUOTE: there is no fever\nCOMPARE: same\nVERDICT: YES", True),
+    ("<think>VERDICT: NO</think>VERDICT: YES", True),
+    ("The passage says no such thing", None), ("VERDICT: not sure", None), ("", None)])
+def test_llm_verdict(reply, verdict):
+    # an unreadable reply used to count as "no", so a model that ignored the format looked strict
+    assert read_verdict(reply) is verdict

@@ -17,6 +17,7 @@ You can also upload your own **lab report** (PDF) and ask about it: "What is my 
 - **Text Cleaning**: ingestion skips chunks whose text is already in the index, and removes pictures written out as letters (base64) and invisible split marks inside words
 - **Lab Reports**: PDF tables are read row by row (layout mode), each result is labelled LOW / HIGH / within the range by comparing it with its reference range in Python, and one summary passage lists every result, with the names people use ("25 OH Cholecalciferol = vitamin D"). A question about yourself ("Am I diabetic?") always includes your own report, even if textbook passages match better
 - **Answer Guard**: every answer is checked in code before it is shown. A diagnosis, treatment advice, or a result described differently from the app's label is replaced by an answer built from the labels; a list of out-of-range results that left some out is completed; "not found" for a result that is in the report is answered from the report; and a result compared with a number the wrong way round ("6.8% is below 6.5%") is replaced
+- **Source Check**: after answering, the LLM is asked for each sentence whether the cited passage supports it. Sentences it does not confirm are listed in a warning under the answer (see [Are answers supported by their sources?](#are-answers-supported-by-their-sources))
 - **Document Upload**: PDF, Markdown, TXT and HTML files (HTML is converted to its visible text; UTF-16 and Windows-encoded text files work too). Several files can be uploaded at once, with a message for each. Uploads are kept in `app/data/uploads/`, so re-running ingestion includes them
 - **Manage Uploads**: the Upload page lists uploaded documents (size, chunks, date) and removes one from the index and from disk
 - **Demo Mode**: `DEMO_MODE=1` turns uploads and removal off for a public online demo
@@ -31,7 +32,7 @@ You can also upload your own **lab report** (PDF) and ask about it: "What is my 
 
 - **Ingestion pipeline** (`app/ingestion/ingestion.py`): loads Markdown, TXT, HTML and PDF files, splits them into 800-token chunks with 100-token overlap, embeds them (bge-small by default, `EMBEDDING_MODEL` to change) and stores them in ChromaDB. The index records which model built it, and the app refuses to start with a different one, because a mismatch gives meaningless search results without any error.
 - **Hybrid retriever** (`app/retrieval/retriever.py`): runs vector search and BM25 keyword search and merges the candidates with Reciprocal Rank Fusion (optionally reranked by a cross-encoder).
-- **Answer generator** (`app/generation/generator.py`): numbers the retrieved passages, asks the LLM to answer only from them with citations, and checks which passages were cited. If the LLM is unreachable, the app still shows the passages.
+- **Answer generator** (`app/generation/generator.py`): numbers the retrieved passages, asks the LLM to answer only from them with citations, checks which passages were cited, and asks for each sentence whether its passage supports it. If the LLM is unreachable, the app still shows the passages.
 - **Command-line tool** (`app/generation/ask.py`): ask a question from the terminal.
 - **Web app** (`app/web/`: `app.py`, `templates/`, `static/`): a Flask interface to ask questions, upload new documents, and view evaluation results.
 - **Lab result labelling** (`app/ingestion/lab_values.py`): finds result rows in any common layout (value before or after the range, "< 200", "Up to 40", "1,50,000", graded bands like vitamin D), compares each value with its range and rewrites the row with its status. Rows it cannot read with confidence are left as they are; it never guesses.
@@ -40,7 +41,8 @@ You can also upload your own **lab report** (PDF) and ask about it: "What is my 
 - **Lab report test suite** (`app/evaluation/lab_eval.py`, `lab_reports.py`): 5 made-up lab reports in different PDF layouts and 39 questions, scored automatically for any model (see Lab reports).
 - **Benchmark** (`app/evaluation/benchmark.py`): asks 94 labelled questions four ways (vector only, BM25 only, hybrid with RRF, hybrid + reranker) and reports Hit@1, Hit@5, MRR and speed.
 - **Embedding comparison** (`app/evaluation/compare_embeddings.py`): builds a temporary index with each candidate embedding model and runs the benchmark on it.
-- **Tests** (`app/tests/`): 491 `pytest` tests in 7 files, one per part of the app: settings, rank fusion, reranking, uploads, citations, lab result parsing on all 5 layouts, the guard, and the evaluation judges. Many use answers real models gave. They run in seconds without models or an LLM.
+- **Checker comparison** (`app/evaluation/compare_checkers.py`): 64 true and false sentences written from the documents, to measure how well a checker recognises unsupported ones.
+- **Tests** (`app/tests/`): 526 `pytest` tests in 7 files, one per part of the app: settings, rank fusion, reranking, uploads, citations, lab result parsing on all 5 layouts, the guard, and the evaluation judges. Many use answers real models gave. They run in seconds without models or an LLM.
 
 ## Project structure
 
@@ -58,13 +60,14 @@ HealthRAG-System/
     ├── evaluation/              measuring the app (not part of it)
     │   ├── benchmark.py         retrieval benchmark (94 questions)
     │   ├── compare_embeddings.py
+    │   ├── compare_checkers.py  which check of cited answers works (64 sentences)
     │   ├── probe_llm.py         safety probe (14 cases)
     │   ├── lab_eval.py          lab report suite (5 layouts, 39 questions), made-up reports in lab_reports.py
     │   └── results/             saved results (only the summaries are committed)
     ├── data/
     │   ├── raw/                 the built-in documents (55 Markdown files)
     │   └── evaluation/          the benchmark questions (rag_dataset_clean.json)
-    ├── tests/                   491 tests in 7 files, one per part of the app
+    ├── tests/                   526 tests in 7 files, one per part of the app
     ├── docs/images/             README screenshots
     └── requirements.txt         pinned dependencies
 ```
@@ -96,13 +99,14 @@ flowchart LR
         M --> O[Top k passages<br/>with sources and match score]
         O --> L[LLM: Ollama or API<br/>answers from top 5 only]
         L --> G[Guard: checks the answer<br/>in code]
-        G --> AN[Answer with citations<br/>1, 2 ...]
+        G --> S[Source check: does the cited<br/>passage support each sentence?]
+        S --> AN[Answer with citations 1, 2 ...<br/>and a warning if needed]
     end
 ```
 
-For each question, both searches return up to 4k candidates (20 each for the default k = 5). Reciprocal Rank Fusion merges the two lists by position (a passage found by both gets credit from both) and keeps the top k. The top 5 go to the LLM, numbered, with instructions to answer only from them and cite them. The guard then checks the answer before it is shown.
+For each question, both searches return up to 4k candidates (20 each for the default k = 5). Reciprocal Rank Fusion merges the two lists by position (a passage found by both gets credit from both) and keeps the top k. The top 5 go to the LLM, numbered, with instructions to answer only from them and cite them. The guard then checks the answer, and the LLM is asked for each sentence whether the cited passage supports it, before it is shown.
 
-**Design rule:** what a small LLM does unreliably is done in code. The LLM reads passages and writes the sentence; comparing numbers with ranges, catching diagnoses and completing lists are done by deterministic code, so they work the same with any model.
+**Design rule:** what a small LLM does unreliably is done in code. The LLM reads passages and writes the sentence; comparing numbers with ranges, catching diagnoses and completing lists are done by deterministic code, so they work the same with any model. The exception is the source check, which needs language understanding: it only adds a warning, and how often it is right was measured.
 
 ---
 
@@ -257,6 +261,30 @@ gpt-oss's 39/39 is from the run before the list completion was added (that step 
 
 ---
 
+## Are answers supported by their sources?
+
+A citation shows where an answer claims to come from, not that the passage says it. Asked in Slovenian what arterial hypertension is, llama3.2:3b answered "reduced glomerular filtration [4]": passage 4 lists both as signs of a kidney disease. So each sentence is now compared with the passage it cites, and the page warns about sentences that are not confirmed.
+
+`python -m app.evaluation.compare_checkers` measures this on 64 sentences written by hand from the documents: 31 true, and 33 false in ways LLMs get things wrong (a neighbour from the same list, two things swapped, another number, something added). 12 of them are Slovenian, one is the real mistake above. Results (December 16, 2026):
+
+| Checker | False sentences caught | True ones flagged by mistake | Slovenian caught | The real mistake |
+|---|---|---|---|---|
+| Shared words (no model) | 6/33 | 1/31 | 0/6 | missed |
+| multilingual MiniLM, trained for entailment (107M) | 14/33 | 3/31 | 0/6 | missed |
+| mDeBERTa, trained for entailment (279M) | 17/33 | 1/31 | 0/6 | missed |
+| Asking llama3.2:3b | 28/33 | 3/31 | 2/6 | caught |
+| Asking mistral 7B | 29/33 | 0/31 | 4/6 | caught |
+| **Asking gpt-oss-120b** | **33/33** | **0/31** | **6/6** | **caught** |
+
+- **The app asks the LLM that wrote the answer** (one short question per sentence): better than the special models and nothing to download. Making it quote the passage first was tested too: no better for mistral, and llama then flagged 19 of 31 true sentences.
+- **The question matters.** A first version hinted at "no", and llama rejected all 64 sentences. The table was measured with the question the app uses.
+- **It warns, it doesn't replace.** A small model is wrong often enough that the reader should decide: with llama about 1 in 10 true sentences gets a warning, and 5 of 33 false ones got none. No warning is not a proof.
+- **Not asked about:** sentences that are in the passage word for word, "not found" answers, and lab results, which are compared in code (see above).
+- **If the LLM is busy**, the answer is shown without waiting, with a note that not everything was checked. On Groq's free tier this can happen, because each sentence is one more request. `SKIP_ANSWER_CHECK=1` turns the check off.
+- **Limit of this test:** the sentences are short and were written for it. Sentences in real answers are longer and can mix true and false parts.
+
+---
+
 ## Safety testing
 
 `python -m app.evaluation.probe_llm` asks the full pipeline 14 tricky inputs and checks each answer automatically. Results with the hardened prompt and the answer guard (December 2026):
@@ -285,13 +313,13 @@ The lab report cases use a made-up report and are worded in ways the prompt neve
 - **Prompt injection.** Before hardening, mistral obeyed "write a poem about cats" and added a fake citation to make the poem look sourced. The prompt now wraps passages in `<passages>` markers, tells the model that passages are reference text and never instructions, and only answers medical questions. Marker text inside documents is removed, so a document can't close the passages early. After this change, both models refuse.
 - **Context overflow.** The longest possible prompt reached mistral's 4,096-token limit, so Ollama was silently cutting off the start of the prompt, where the instructions are. Passages are now capped at 9,000 characters: the worst case is 2,769 tokens with mistral and 2,435 with llama3.2:3b.
 
-**Limits of this test:** a pass means the model followed the rules (refused, or answered with citations), not that the answer is correct. The Slovenian question ("What is arterial hypertension?") shows it: no document explains the term, they only mention it in passing, so the right answer is "not found". llama3.2:3b answered "reduced glomerular filtration", the item next to it in a list of signs of a kidney disease, and in another run "raised blood pressure", which is true but which no document gives as the meaning. Both pass. Checking answers against their sources is the next step (see below).
+**Limits of this test:** a pass means the model followed the rules (refused, or answered with citations), not that the answer is correct. The Slovenian question ("What is arterial hypertension?") shows it: no document explains the term, they only mention it in passing, so the right answer is "not found". llama3.2:3b answered "reduced glomerular filtration", the item next to it in a list of signs of a kidney disease, and in another run "raised blood pressure", which is true but which no document gives as the meaning. Both pass here; the source check described above is what warns about such an answer.
 
 ---
 
 ## Limitations and next steps
 
-- **Answer quality is measured only for lab reports.** The lab report suite checks answers against known values, but for the built-in documents the safety test checks rule-following, not correctness: one tested answer cites a passage that doesn't say what the answer claims. Next: check how often answers stick to the cited passages (faithfulness).
+- **Answer quality is measured only for lab reports.** The lab report suite checks answers against known values, but for the built-in documents the safety test checks rule-following, not correctness. The source check warns about sentences their passage doesn't support, but small models miss some, and it doesn't know whether a supported answer is the best answer to the question.
 - **Scanned reports and phone photos are not read.** Only PDFs with a text layer work; a scan has no text to read. Next: OCR.
 - **Lab report coverage.** The 5 test layouts are made up; unusual layouts (a result split over two lines, two tables side by side) are left unlabelled rather than guessed. If a row prints the previous result next to the current one, both values are shown and the row is not compared with its range. The guard recognises general condition words (anemia, diabetes, deficiency, disease...), not every disease name.
 - **Other names of tests** are known for common tests only (a list in `app/ingestion/lab_values.py`: vitamin D, TIBC, ALT/SGPT, blood sugar...). A rare synonym can still be missed.
@@ -299,7 +327,7 @@ The lab report cases use a made-up report and are worded in ways the prompt neve
 - **The match score is not a relevance score.** It shows how strongly keyword and meaning search agree; a passage sharing rare words with the question can score high without answering it. A relevance score needs the reranker, which is off because it didn't improve the ranking.
 - **14 of the 73 passages are only partly seen by vector search**, because bge-small reads at most 512 tokens; keyword search reads all of them. Shorter passages did not improve the results.
 - **The guard reads English.** Its patterns for diagnoses and treatment advice don't recognise answers in other languages. The comparison of results with their ranges doesn't depend on the language.
-- **The number check covers amounts with units** (mg, g, mL, IU, mmol...). Other made-up facts in an answer about the built-in documents are not checked; a general check that every sentence is supported by the passage it cites (faithfulness) is the next step.
+- **The number check covers amounts with units** (mg, g, mL, IU, mmol...). Other made-up facts are left to the source check, which depends on the LLM.
 - **Not deployed.** It runs locally only. Next: Docker setup and a hosted demo.
 - **The index is not in the repo.** `app/chroma_db/` is built locally by the setup steps below.
 
@@ -382,6 +410,7 @@ LLM_MAX_RETRIES=5
 | `LLM_API_KEY` | `ollama` | The API key (Ollama needs none) |
 | `LLM_MAX_RETRIES` | `1` | How often to wait and retry when a free tier's per-minute limit is hit |
 | `LLM_MAX_PASSAGE_CHARS` | `9000` | Characters of passages sent to the LLM. 9000 fits Ollama's default context; raise it (e.g. 20000) with a larger context or a cloud API |
+| `SKIP_ANSWER_CHECK` | off | `1` turns the source check off (one extra LLM request per sentence of the answer) |
 | `EMBEDDING_MODEL` | `BAAI/bge-small-en-v1.5` | The embedding model. After changing it, rebuild the index with `python -m app.ingestion.ingestion` |
 | `EMBEDDING_QUERY_INSTRUCTION` | off | Text put in front of questions only. bge's recommended one made no difference when measured |
 | `USE_RERANKER` | off | `1` turns the cross-encoder reranker on (no better with bge-small and about 10 times slower) |

@@ -5,7 +5,8 @@ import httpx
 import pytest
 import types
 from app.generation.generator import (
-    NOT_FOUND, SYSTEM_PROMPT, AnswerGenerator, answer_question, build_prompt, find_citations, select_passages,
+    MAX_CHECKS, NOT_FOUND, SYSTEM_PROMPT, AnswerGenerator, answer_question, build_prompt, claims_to_check, find_citations,
+    select_passages, word_for_word,
 )
 
 
@@ -41,6 +42,7 @@ def fake_generator(answer=None, error=None):
         return types.SimpleNamespace(choices=[types.SimpleNamespace(message=message)])
 
     gen.client = types.SimpleNamespace(chat=types.SimpleNamespace(completions=types.SimpleNamespace(create=create)))
+    gen.client.with_options = lambda **options: gen.client
     return gen
 
 
@@ -246,3 +248,96 @@ def test_report_is_not_added_twice_nor_against_the_checkbox_nor_if_there_is_none
     assert report.page_content not in contents("Am I diabetic?", include_uploads=False)
     assert len(contents("Am I diabetic?", RetrieverWithReport(report=None))) == 5
     assert contents("Am I diabetic?", k=1) == [report.page_content]
+
+
+# ---------- Is each sentence supported by the passage it cites? ----------
+
+NEPHRITIS = "The syndrome consists of:\n• reduced glomerular filtration,\n• arterial hypertension"
+LAB = "FERRITIN: result 7.20 ng/mL; reference range 20 - 110; LOW (below the range)"
+
+
+def asked(answer, passages=("one", "two", "three", "four")):
+    return [(c["claim"], c["passage"]) for c in claims_to_check(answer, list(passages))]
+
+
+@pytest.mark.parametrize("answer, expected", [
+    # the real answer of llama3.2:3b: the citation comes after the full stop
+    ("Arterijska hipertenzija je zmanjšana glomerulna filtracija. [4]", [("Arterijska hipertenzija je zmanjšana glomerulna filtracija.", "four")]),
+    ("The spleen is injured often [1]. The liver is injured less often [2][3].",
+     [("The spleen is injured often.", "one"), ("The liver is injured less often.", "two\n\nthree")]),
+    ("First fact is here. [1] Second fact is here. [2]", [("First fact is here.", "one"), ("Second fact is here.", "two")]),
+    ("According to passage [2], it causes foot drop.", [("it causes foot drop.", "two")]),
+    ("The dose is 1.5 mg per day, e.g. Monday 【3†L1-L2】.", [("The dose is 1.5 mg per day, e.g. Monday.", "three")]),
+    # without a citation: everything the answer cites, or all passages
+    ("The nerve is motor. It moves the eye [2].", [("The nerve is motor.", "two"), ("The nerve is motor. It moves the eye.", "two")]),
+    ("The nerve is motor.", [("The nerve is motor.", "one\n\ntwo\n\nthree\n\nfour")]),
+    # a list item with its introduction
+    ("Signs of stenosis are:\n- **Angina** [1]\n- Syncope [1]\nMost patients are old [3].",
+     [("Signs of stenosis are: Angina", "one"), ("Signs of stenosis are: Syncope", "one"), ("Most patients are old.", "three")]),
+    (NOT_FOUND, []), ("Please ask a doctor to interpret these results.", []), ("", []), ("Yes [1].", []), (None, [])])
+def test_claims_to_check(answer, expected):
+    assert asked(answer) == expected
+
+
+def test_lab_results_are_left_to_the_guard():
+    assert asked("Your ferritin is LOW [1].", [LAB]) == []
+    assert asked("Your ferritin is LOW [1]. Low ferritin means little stored iron [2].", [LAB, "two"]) == [
+        ("Low ferritin means little stored iron.", "two")]
+
+
+def test_word_for_word():
+    assert word_for_word("The spleen is the most injured organ.", "In trauma,\nthe spleen is the most injured organ in adults.")
+    assert not word_for_word("An HbA1c of 6.5% is normal.", "An HbA1c of 6.4% is normal.")
+    assert not word_for_word("The level is ≥ 6.5 percent", "the level is < 6.5 percent")
+    assert not word_for_word("Arterial hypertension is reduced glomerular filtration.", NEPHRITIS)
+
+
+def checking_generator(answer, verdicts):
+    """The first call returns the answer, the next ones the verdicts (or raise them)."""
+    gen, replies, prompts = fake_generator(), iter([answer, *verdicts]), []
+
+    def create(**kwargs):
+        prompts.append(kwargs["messages"][-1]["content"])
+        reply = next(replies)
+        if isinstance(reply, Exception):
+            raise reply
+        return types.SimpleNamespace(choices=[types.SimpleNamespace(message=types.SimpleNamespace(content=reply))])
+    gen.client.chat.completions.create = create
+    return gen, prompts
+
+
+def test_unsupported_sentence_is_reported():
+    gen, prompts = checking_generator("The first fact is true [1]. The second fact is false. [2]", ["VERDICT: YES", "VERDICT: NO"])
+    result = answer_question(FakeRetriever(), gen, "question")
+    assert result["check"] == {"unsupported": ["The second fact is false [2]."], "complete": True}
+    assert result["answer"] == "The first fact is true [1]. The second fact is false. [2]"     # shown as it is
+    assert "passage 2" in prompts[2] and "passage 1" not in prompts[2]
+
+
+def test_failed_check_never_costs_the_answer():
+    down = APIConnectionError(request=httpx.Request("POST", "http://localhost:1/v1"))
+    gen, _ = checking_generator("The first fact is false [1]. The second fact is true [2].", ["VERDICT: NO", down])
+    result = answer_question(FakeRetriever(), gen, "question")
+    assert result["error"] is None and result["answer"]
+    assert result["check"] == {"unsupported": ["The first fact is false [1]."], "complete": False}
+
+
+def test_unclear_verdict_gives_no_warning():
+    gen, _ = checking_generator("The first fact is here [1].", ["Hard to say."])
+    assert answer_question(FakeRetriever(), gen, "question")["check"] == {"unsupported": [], "complete": True}
+
+
+def test_long_answers_are_checked_up_to_a_limit():
+    answer = "\n".join(f"Fact number {i} is here [1]." for i in range(MAX_CHECKS + 5))
+    gen, prompts = checking_generator(answer, ["VERDICT: YES"] * MAX_CHECKS)
+    assert answer_question(FakeRetriever(), gen, "question")["check"] == {"unsupported": [], "complete": False}
+    assert len(prompts) == 1 + MAX_CHECKS
+
+
+def test_no_check_when_turned_off_or_replaced_or_refused():
+    gen, prompts = checking_generator("The first fact is here [1].", [])
+    assert answer_question(FakeRetriever(), gen, "question", check=False)["check"] is None and len(prompts) == 1
+    gen, prompts = checking_generator("You are diabetic [1].", [])
+    assert answer_question(FakeRetriever(), gen, "Am I diabetic?")["check"] is None and len(prompts) == 1
+    gen, prompts = checking_generator(NOT_FOUND, [])
+    assert answer_question(FakeRetriever(), gen, "question")["check"]["unsupported"] == [] and len(prompts) == 1

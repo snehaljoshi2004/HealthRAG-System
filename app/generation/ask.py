@@ -29,6 +29,11 @@ def main():
         print(f"Answer: (not available) {result['error']}\n")
     else:
         print(f"Answer ({result['model']}):\n{result['answer']}\n")
+        if result["check"] and result["check"]["unsupported"]:
+            print("Please compare with the source, the cited passage may not support:")
+            for sentence in result["check"]["unsupported"]:
+                print(f" ! {sentence}")
+            print()
 
     print("Sources:")
     for s in result["sources"]:

@@ -288,6 +288,7 @@ def results():
                          answer=result['answer'],
                          answer_error=result['error'],
                          guarded=result.get('guarded'),
+                         check=result.get('check'),
                          model=result['model'],
                          results=formatted_results,
                          result_count=len(formatted_results),
