@@ -3,7 +3,7 @@
 A citation only shows where an answer claims to come from. llama3.2:3b answered "What is arterial
 hypertension?" with "reduced glomerular filtration [4]": passage 4 lists both as signs of a kidney
 disease, but doesn't say that one is the other. This test asks several checkers the same thing
-about sentences whose truth is known, before one of them is trusted in the app:
+about sentences whose truth is known. "llm" won and is what the app does (generator.check_support):
   - caught:       false sentences that the checker flags (higher is better)
   - false alarms: true sentences that it flags as well (lower is better)
 
@@ -188,35 +188,23 @@ class EntailmentModel:
 
 
 class AskLLM:
-    """The app's own LLM, asked again whether the passage says it. Nothing to download."""
-    PROMPT = ("Passage:\n{passage}\n\nSentence to check:\n{claim}\n\n"
-              "Is the sentence supported by the passage? The sentence may use other words than the passage. "
-              "Reply with one line: \"VERDICT: YES\" or \"VERDICT: NO\".")
+    """The app's own LLM, asked again whether the passage says it. This is what the app does."""
 
     def __init__(self):
         from app.generation.generator import AnswerGenerator
-        generator = AnswerGenerator()
+        self.generator = AnswerGenerator()
         # Groq's free tier allows only a few questions per minute: wait as long as it asks, then go on
-        self.client = generator.client.with_options(max_retries=10)
-        self.model = self.size = generator.model
-        self.unclear = []
+        self.client = self.generator.client.with_options(max_retries=10)
+        self.size = self.generator.model
+        self.unclear = 0
 
-    @staticmethod
-    def verdict(reply):
-        """True, False, or None if the reply gives no clear verdict. The last one counts, and only
-        after the word VERDICT: a quote before it can contain "no" itself."""
-        reply = re.sub(r"<think>.*?(</think>|$)", "", reply, flags=re.DOTALL)
-        found = re.findall(r"verdict\W*(yes|no)\b", reply.lower()) or re.findall(r"^\W*(yes|no)\W*$", reply.lower())
-        return found[-1] == "yes" if found else None
+    def ask(self, passage, claim):
+        return self.generator.supports(passage, claim, self.client)
 
     def score(self, claim, passage):
-        reply = self.client.chat.completions.create(
-            model=self.model, temperature=0,
-            messages=[{"role": "user", "content": self.PROMPT.format(passage=passage, claim=claim)}])
-        text = (reply.choices[0].message.content or "") if reply.choices else ""
-        verdict = self.verdict(text)
+        verdict = self.ask(passage, claim)
         if verdict is None:     # no warning without a reason, but say so below the table
-            self.unclear.append(text)
+            self.unclear += 1
             return 0.5
         return float(verdict)
 
@@ -229,6 +217,13 @@ class QuoteFirst(AskLLM):
               "QUOTE: the words of the passage that are closest to the sentence\n"
               "COMPARE: in at most 20 words, whether the quote says the same (same subject, same numbers, same direction)\n"
               "VERDICT: YES or NO")
+
+    def ask(self, passage, claim):
+        from app.generation.generator import read_verdict
+        reply = self.client.chat.completions.create(
+            model=self.size, temperature=0,
+            messages=[{"role": "user", "content": self.PROMPT.format(passage=passage, claim=claim)}])
+        return read_verdict(reply.choices[0].message.content if reply.choices else "")
 
 
 CHECKERS = {
@@ -289,13 +284,11 @@ def main():
         try:
             checker = CHECKERS[name]()
             checker.score(rows[0]["claim"], rows[0]["passage"])         # warm-up, not timed
-            unclear = getattr(checker, "unclear", [])
-            unclear.clear()
             start = time.perf_counter()
             scores = [checker.score(r["claim"], r["passage"]) for r in rows]
             results[name] = (checker.size, scores, (time.perf_counter() - start) * 1000 / len(rows))
-            if unclear:
-                print(f"  {len(unclear)} replies without a clear verdict (not flagged), e.g. {unclear[0][:150]!r}")
+            if getattr(checker, "unclear", 0):
+                print(f"  {checker.unclear} replies without a clear verdict (not flagged)")
         except Exception as e:      # one model that can't be loaded must not stop the others
             print(f"  not tested: {e.__class__.__name__}: {str(e)[:200]}")
     if not results:

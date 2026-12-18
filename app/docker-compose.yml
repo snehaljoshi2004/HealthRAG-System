@@ -1,0 +1,26 @@
+# Run from the top folder:
+#   docker compose -f app/docker-compose.yml up --build
+# then open http://localhost:5000
+name: healthrag
+
+services:
+  web:
+    build:
+      context: ..                  # the top folder
+      dockerfile: app/Dockerfile
+    ports:
+      - "127.0.0.1:5000:5000"      # only this computer can open the app
+    env_file:
+      - path: .env                 # app/.env, read when the container starts, never put in the image
+        required: false
+    environment:                   # these win over app/.env
+      HOST: 0.0.0.0
+      PORT: 5000
+    extra_hosts:
+      - "host.docker.internal:host-gateway"   # needed on Linux; Docker Desktop already has it
+    volumes:
+      - uploads:/project/app/data/uploads     # kept when the container is replaced
+    init: true                     # so Ctrl+C stops the app at once
+
+volumes:
+  uploads:

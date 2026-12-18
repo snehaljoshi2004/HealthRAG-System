@@ -1,0 +1,18 @@
+# What Docker may copy into the image. Everything is blocked first, then only the needed
+# files are allowed, so private files (app/.env, app/chroma_db, app/data/uploads) and
+# anything added later stay out unless listed here.
+*
+
+!app/requirements.txt
+!app/__init__.py
+!app/paths.py
+!app/settings.py
+!app/ingestion
+!app/retrieval
+!app/generation
+!app/web
+!app/data/raw
+!app/evaluation/results/benchmark_summary.json
+
+**/__pycache__
+**/.env*

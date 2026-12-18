@@ -69,6 +69,8 @@ HealthRAG-System/
     │   └── evaluation/          the benchmark questions (rag_dataset_clean.json)
     ├── tests/                   526 tests in 7 files, one per part of the app
     ├── docs/images/             README screenshots
+    ├── Dockerfile               builds the Docker image (Dockerfile.dockerignore: what may go into it)
+    ├── docker-compose.yml       runs the image: port, settings, saved uploads
     └── requirements.txt         pinned dependencies
 ```
 
@@ -328,14 +330,35 @@ The lab report cases use a made-up report and are worded in ways the prompt neve
 - **14 of the 73 passages are only partly seen by vector search**, because bge-small reads at most 512 tokens; keyword search reads all of them. Shorter passages did not improve the results.
 - **The guard reads English.** Its patterns for diagnoses and treatment advice don't recognise answers in other languages. The comparison of results with their ranges doesn't depend on the language.
 - **The number check covers amounts with units** (mg, g, mL, IU, mmol...). Other made-up facts are left to the source check, which depends on the LLM.
-- **Not deployed.** It runs locally only. Next: Docker setup and a hosted demo.
-- **The index is not in the repo.** `app/chroma_db/` is built locally by the setup steps below.
+- **Not deployed.** It runs on your own computer, with Docker or Python. Next: a hosted demo.
+- **The index is not in the repo.** `app/chroma_db/` is built by the setup steps below, or inside the Docker image.
 
 ---
 
 # Installation
 
-## Prerequisites
+Two ways to run it: with Docker (nothing to install besides Docker; CPU only), or [with Python](#prerequisites-without-docker) (can use an NVIDIA GPU).
+
+## Run with Docker
+
+Needs [Docker Desktop](https://www.docker.com/products/docker-desktop/), and [Ollama](https://ollama.com) with `ollama pull llama3.2:3b` (or a Groq key in `app/.env`, see [Settings](#settings)). From the top folder:
+
+```bash
+# Build and start, then open http://localhost:5000
+docker compose -f app/docker-compose.yml up --build
+
+# Stop it with Ctrl+C, or from another terminal (uploads are kept):
+docker compose -f app/docker-compose.yml down
+```
+
+The first build downloads PyTorch and the embedding model and builds the index, so it takes a while; later builds redo only what changed.
+
+- **Ollama runs on your computer, not in the container.** The container finds it there by itself, also if `app/.env` says `localhost`. On Linux, Ollama must accept connections from containers (`OLLAMA_HOST=0.0.0.0`).
+- **Private files stay out of the image.** `app/.env`, `app/chroma_db/` and `app/data/uploads/` are never copied in; `app/.env` is read when the container starts.
+- **Docker keeps its own uploads** in a Docker volume, separate from those you see when running with Python. `down -v` deletes them. If there are uploads, the index is built again at each start, so it always fits the current version of the app.
+- **After changing the code or `app/data/raw`**, start it with `--build` again.
+
+## Prerequisites (without Docker)
 - Python 3.9 to 3.11 (all versions are pinned in `app/requirements.txt`)
 - pip
 - Git
@@ -416,7 +439,7 @@ LLM_MAX_RETRIES=5
 | `USE_RERANKER` | off | `1` turns the cross-encoder reranker on (no better with bge-small and about 10 times slower) |
 | `FLASK_SECRET_KEY` | random | Any long random string, so sessions survive restarts. Make one with `python -c "import secrets; print(secrets.token_hex(32))"` |
 | `FLASK_DEBUG` | off | `1` while developing (auto-reload and detailed error pages) |
-| `HOST` / `PORT` | `127.0.0.1` / `5000` | `0.0.0.0` lets other machines reach the app (e.g. Docker) |
+| `HOST` / `PORT` | `127.0.0.1` / `5000` | `0.0.0.0` lets other machines reach the app. Ignored in Docker, where `docker-compose.yml` sets both |
 | `DEMO_MODE` | off | `1` on a public server: turns uploads off so visitors can't add files to the shared index |
 
 ---
